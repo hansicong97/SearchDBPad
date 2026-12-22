@@ -1,0 +1,355 @@
+{
+  "cancel": {
+    "kind": "cancel",
+    "payload": {
+      "connectionId": "es",
+      "requestSeq": 41,
+      "resourceName": "orders"
+    },
+    "version": 1
+  },
+  "cancelResult": {
+    "kind": "cancelResult",
+    "payload": {
+      "cancelled": true
+    },
+    "version": 1
+  },
+  "capabilities": {
+    "kind": "capabilities",
+    "payload": {
+      "capabilities": {
+        "aliases": false,
+        "bulkTransfer": false,
+        "deepPagination": false,
+        "documentQuery": true,
+        "documentWrite": false,
+        "dslQuery": false,
+        "importExport": false,
+        "indexManagement": false,
+        "indexTemplates": false,
+        "indices": false,
+        "maintenance": false,
+        "mappings": false,
+        "openCloseIndex": false,
+        "queryMutation": false,
+        "reindex": false,
+        "resourceCatalog": true,
+        "schema": true,
+        "settings": false,
+        "shardManagement": false,
+        "simpleQuery": false,
+        "tasks": false
+      },
+      "connectionId": "solr",
+      "engineType": "solr"
+    },
+    "version": 1
+  },
+  "capabilitiesRequest": {
+    "kind": "capabilitiesRequest",
+    "payload": {
+      "connectionId": "solr"
+    },
+    "version": 1
+  },
+  "errors": {
+    "auth_failed": {
+      "kind": "error",
+      "payload": {
+        "code": "auth_failed",
+        "message": "认证失败，请检查用户名和密码",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "cancelled": {
+      "kind": "error",
+      "payload": {
+        "code": "cancelled",
+        "message": "请求已取消",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "conflict": {
+      "kind": "error",
+      "payload": {
+        "code": "conflict",
+        "message": "数据版本冲突，请刷新后重试",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "connection_not_found": {
+      "kind": "error",
+      "payload": {
+        "code": "connection_not_found",
+        "message": "未找到连接，请重新选择连接",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "http_error": {
+      "kind": "error",
+      "payload": {
+        "code": "http_error",
+        "message": "服务器请求失败，请检查请求和服务器状态",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "invalid_request": {
+      "kind": "error",
+      "payload": {
+        "code": "invalid_request",
+        "message": "请求参数无效，请检查输入",
+        "operation": "wire.decode"
+      },
+      "version": 1
+    },
+    "network_error": {
+      "kind": "error",
+      "payload": {
+        "code": "network_error",
+        "message": "无法连接搜索引擎，请检查地址和网络",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "operation_failed": {
+      "kind": "error",
+      "payload": {
+        "code": "operation_failed",
+        "message": "操作失败，请检查请求和服务器状态后重试",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "parse_error": {
+      "kind": "error",
+      "payload": {
+        "code": "parse_error",
+        "message": "请求或服务器响应格式无效，请检查查询与字段格式",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "payload_too_large": {
+      "kind": "error",
+      "payload": {
+        "code": "payload_too_large",
+        "message": "请求数据过大，请减小批次或文档大小",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "rate_limited": {
+      "kind": "error",
+      "payload": {
+        "code": "rate_limited",
+        "message": "服务器请求过于频繁，请稍后重试",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "resource_not_found": {
+      "kind": "error",
+      "payload": {
+        "code": "resource_not_found",
+        "message": "请求的资源或文档不存在，请刷新后重试",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "timeout": {
+      "kind": "error",
+      "payload": {
+        "code": "timeout",
+        "message": "请求超时，请稍后重试",
+        "operation": "resources.query"
+      },
+      "version": 1
+    },
+    "unsupported_capability": {
+      "kind": "error",
+      "payload": {
+        "code": "unsupported_capability",
+        "message": "当前引擎或服务器版本不支持此操作",
+        "operation": "resources.query"
+      },
+      "version": 1
+    }
+  },
+  "esConnection": {
+    "kind": "connection",
+    "payload": {
+      "authType": "none",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "credentialRef": null,
+      "engineType": "elasticsearch",
+      "folderId": null,
+      "id": "es",
+      "name": "ES",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "url": "https://es.example.test:9200"
+    },
+    "version": 1
+  },
+  "esQuery": {
+    "kind": "query",
+    "payload": {
+      "connectionId": "es",
+      "query": {
+        "query": {
+          "term": {
+            "status": "failed"
+          }
+        },
+        "size": 1
+      },
+      "queryLanguage": "elasticsearch-dsl",
+      "requestSeq": 41,
+      "resourceName": "orders"
+    },
+    "version": 1
+  },
+  "esResult": {
+    "kind": "queryResult",
+    "payload": {
+      "connectionId": "es",
+      "hits": [
+        {
+          "fields": {
+            "note": null,
+            "status": "failed",
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          "id": "9007199254740993",
+          "sortValues": [
+            2,
+            "A"
+          ]
+        }
+      ],
+      "requestSeq": 41,
+      "resourceName": "orders",
+      "took": 0,
+      "total": 10000,
+      "totalRelation": "gte"
+    },
+    "version": 1
+  },
+  "legacy": {
+    "authType": "none",
+    "createdAt": "2026-01-01T00:00:00Z",
+    "folderId": null,
+    "id": "es",
+    "name": "ES",
+    "updatedAt": "2026-01-01T00:00:00Z",
+    "url": "https://es.example.test:9200"
+  },
+  "osConnection": {
+    "kind": "connection",
+    "payload": {
+      "authType": "basic",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "credentialRef": {
+        "connectionId": "os",
+        "kind": "basic"
+      },
+      "engineType": "opensearch",
+      "folderId": null,
+      "id": "os",
+      "name": "OpenSearch",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "url": "https://os.example.test"
+    },
+    "version": 1
+  },
+  "osQuery": {
+    "kind": "query",
+    "payload": {
+      "connectionId": "os",
+      "query": {
+        "query": {
+          "match_all": {}
+        }
+      },
+      "queryLanguage": "elasticsearch-dsl",
+      "requestSeq": 42,
+      "resourceName": "products"
+    },
+    "version": 1
+  },
+  "osResult": {
+    "kind": "queryResult",
+    "payload": {
+      "connectionId": "os",
+      "hits": [],
+      "requestSeq": 42,
+      "resourceName": "products",
+      "took": 0,
+      "total": 0,
+      "totalRelation": "eq"
+    },
+    "version": 1
+  },
+  "solrConnection": {
+    "kind": "connection",
+    "payload": {
+      "authType": "none",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "credentialRef": null,
+      "engineType": "solr",
+      "folderId": null,
+      "id": "solr",
+      "name": "Solr",
+      "updatedAt": "2026-01-01T00:00:00Z",
+      "url": "http://solr.example.test:8983/solr"
+    },
+    "version": 1
+  },
+  "solrQuery": {
+    "kind": "query",
+    "payload": {
+      "connectionId": "solr",
+      "query": {
+        "fq": [
+          "available:true",
+          "lang:en"
+        ],
+        "q": "*:*",
+        "rows": 1
+      },
+      "queryLanguage": "solr",
+      "requestSeq": 43,
+      "resourceName": "books"
+    },
+    "version": 1
+  },
+  "solrResult": {
+    "kind": "queryResult",
+    "payload": {
+      "connectionId": "solr",
+      "hits": [
+        {
+          "fields": {
+            "available": true,
+            "title": "Search"
+          },
+          "id": "book-1"
+        }
+      ],
+      "requestSeq": 43,
+      "resourceName": "books",
+      "took": 0,
+      "total": 1,
+      "totalRelation": "eq"
+    },
+    "version": 1
+  }
+}

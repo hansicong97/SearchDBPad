@@ -4,7 +4,7 @@ import { resolveAdapterByConnectionId } from './searchEngine.service'
 import { requireOperation } from '../search/adapter.types'
 import { toPublicSearchError } from '../search/errors'
 import { getCurrentRequestSignal } from '../search/requestContext'
-import { setCachedServerInfo } from '../search/serverVersionCache'
+import { beginCapabilityProbe, setCachedServerInfo } from '../search/serverVersionCache'
 import { assertObject, assertNonEmptyString, assertResourceName, assertRequestSeq } from './requestValidation'
 
 export function safeFailure(error: unknown, operation: string): ApiResponse<never> {
@@ -21,11 +21,17 @@ export function validateResource(request: ResourceRequest): void {
 export async function getCapabilities(connectionId: string): Promise<ApiResponse<SearchEngineCapabilitiesResult>> {
   try {
     assertNonEmptyString(connectionId)
+    // The newest request owns the gate, even during async adapter resolution.
+    const probe = beginCapabilityProbe(connectionId)
     const { connection, adapter } = await resolveAdapterByConnectionId(connectionId)
-    // Successful identity detection is required before exposing write actions.
     const info = await adapter.detect(connection)
+    if (!probe.current() || info.engineType !== connection.engineType || adapter.type !== connection.engineType) {
+      throw new TypeError('Unexpected capability probe')
+    }
     setCachedServerInfo(connectionId, info)
-    return { success: true, data: { connectionId, engineType: connection.engineType, capabilities: await adapter.getCapabilities(connection) } }
+    const capabilities = await adapter.getCapabilities(connection)
+    if (!capabilities || !probe.confirm()) throw new TypeError('Unverified capabilities')
+    return { success: true, data: { connectionId, engineType: connection.engineType, capabilities } }
   } catch (error) { return safeFailure(error, 'capabilities') }
 }
 
@@ -53,10 +59,11 @@ export async function queryResource(request: SearchQueryRequest): Promise<ApiRes
     if (request.queryLanguage !== 'solr' && request.queryLanguage !== 'elasticsearch-dsl') throw new TypeError('Invalid query language')
     const { connection, adapter } = await resolveAdapterByConnectionId(request.connectionId)
     if (!adapter.manifest.queryLanguages.includes(request.queryLanguage)) throw new TypeError('Invalid query language')
+    const { history: _history, connectionId: _connectionId, ...adapterRequest } = request
     return {
       success: true,
       data: await requireOperation(adapter, 'queryDocuments')(connection, {
-        ...request,
+        ...adapterRequest,
         signal: getCurrentRequestSignal()
       })
     }

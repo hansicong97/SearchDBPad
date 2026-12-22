@@ -24,9 +24,31 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Check the native V1 contract against the shared TypeScript types
+        run: node native/wire/check.mjs
       - run: npm run build
       - name: Build Windows unpacked application
         if: runner.os == 'Windows'
         env:
           npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
         run: npm run pack -- --config.electronDist=node_modules/electron/dist
+
+  native:
+    name: Verify Rust core and isolated read-only probe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Verify the dependency-free core offline
+        working-directory: native
+        run: |
+          cargo +stable fmt --all -- --check
+          cargo +stable check --workspace --all-targets --locked --offline
+          cargo +stable test --workspace --locked --offline
+          cargo +stable clippy --workspace --all-targets --locked --offline -- -D warnings
+      - name: Check the ES 8 fixture and response parser without a live server
+        working-directory: native/probes/es8-readonly
+        run: |
+          cargo +stable fmt -- --check
+          cargo +stable test --locked
+          cargo +stable clippy --locked --all-targets -- -D warnings

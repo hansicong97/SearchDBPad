@@ -1,28 +1,50 @@
 import type { ApiResponse, RequestCancelRequest, SearchQueryRequest } from '../../shared/ipc'
 import type { SearchQueryResult } from '../../shared/searchEngine'
 import { cancelRequest, runRequest } from '../search/requestRegistry'
+import { getCurrentRequestSignal } from '../search/requestContext'
 import { queryResource, safeFailure } from './resource.service'
+import { assertObject, assertResourceName } from './requestValidation'
+import { beginQueryHistory, cancelQueryHistory, finishQueryHistory } from './queryWorkbench.service'
 
-/** Keep request registration inside the same safe boundary as the query itself. */
+/** Attach history to the actual registered request. A replaced request and its
+ * successor can share the same key, but they never share an AbortSignal. */
 export async function handleResourceQuery(
   senderId: number,
   request: SearchQueryRequest
 ): Promise<ApiResponse<SearchQueryResult>> {
   try {
-    if (!request || typeof request !== 'object' || Array.isArray(request)) {
-      throw new TypeError('Invalid query request')
-    }
-    return await runRequest(senderId, {
-      connectionId: request.connectionId,
-      resourceName: request.resourceName,
-      requestSeq: request.requestSeq === undefined ? 0 : request.requestSeq
-    }, () => queryResource(request))
+    assertObject(request)
+    assertResourceName(request.resourceName)
+    assertObject(request.query)
+    if (request.queryLanguage !== 'solr' && request.queryLanguage !== 'elasticsearch-dsl') throw new TypeError()
+    const { connectionId, resourceName, queryLanguage, query, history } = request
+    const requestSeq = request.requestSeq === undefined ? 0 : request.requestSeq
+    return await runRequest(senderId, { connectionId, resourceName, requestSeq }, async () => {
+      const signal = getCurrentRequestSignal()
+      const id = history?.record === true ? beginQueryHistory({
+        connectionId, resourceName, queryLanguage, query,
+        source: history.source, title: history.title, form: history.form, dsl: history.dsl
+      }) : null
+      const onAbort = (): void => cancelQueryHistory(id)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        const result = await queryResource(request)
+        if (signal?.aborted) throw Object.assign(new Error(), { name: 'AbortError' })
+        finishQueryHistory(id, result)
+        return result
+      } catch (error) {
+        const result = safeFailure(signal?.aborted ? Object.assign(new Error(), { name: 'AbortError' }) : error, 'resources.query')
+        finishQueryHistory(id, result)
+        return result
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+      }
+    })
   } catch (error) {
     return safeFailure(error, 'resources.query')
   }
 }
 
-/** IPC callers always receive a serializable response, including invalid contexts. */
 export function handleRequestCancel(
   senderId: number,
   request: RequestCancelRequest

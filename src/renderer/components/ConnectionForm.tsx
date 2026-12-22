@@ -87,12 +87,13 @@ export default function ConnectionForm({
   const [engines, setEngines] = useState<Manifest[]>([])
 
   useEffect(() => {
+    if (!open) return
     let active = true
     void window.searchApi.searchEngine.list().then((response) => {
       if (active && response.success) setEngines(response.data?.manifests ?? [])
     })
     return () => { active = false }
-  }, [])
+  }, [open])
 
   const selectedManifest = engines.find((item) => item.type === (engineType ?? 'elasticsearch'))
 
@@ -130,35 +131,9 @@ export default function ConnectionForm({
     return out
   }, [folders])
 
-  // V0.3.9 E-1 (root cause fix): the previous resetFields +
-  // setFieldsValue approach was unreliable for conditionally
-  // rendered fields (username / password only show when
-  // authType === 'basic'). With `destroyOnClose` + `preserve=
-  // {false}`, antd's per-field register/destroy lifecycle races
-  // with the setFieldsValue call, so the pre-set value can be
-  // dropped before the field's first render. Now we drive the
-  // form purely off `initialValues` + a `key` (set below on the
-  // Form) that changes every time the modal opens OR the
-  // edited connection changes. A fresh Form mounts with every
-  // field registered with its initial value from frame 0; no
-  // setFieldsValue is needed.
-  // The useEffect is kept only to clear any leftover test
-  // banner when the modal closes (the parent also resets
-  // these, so it's defensive).
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!open) return
-    // No-op: the Form below uses `initialValues` + a `key`, so
-    // every field is correctly seeded on mount. Resetting here
-    // would actually clobber the seed values.
-  }, [open, initial?.id, form])
-
-  // The Form's `key` forces a brand-new mount whenever the
-  // modal opens or the target connection changes. Combined
-  // with `initialValues`, this guarantees the field values
-  // visible on first render match the connection being edited.
-  const formKey = open ? (initial?.id ?? 'new') : 'closed'
-
+  // App keys this component by the open dialog and connection. Remounting
+  // the owner of useForm prevents Ant from reusing another connection's
+  // fields or validation state when two edit dialogs open in succession.
   const formInitialValues: ConnectionFormValues = initial
     ? {
         name: initial.name,
@@ -212,11 +187,10 @@ export default function ConnectionForm({
       confirmLoading={submitting}
       onCancel={onCancel}
       onOk={handleOk}
-      destroyOnClose
+      destroyOnHidden
       width={560}
     >
       <Form
-        key={formKey}
         form={form}
         layout="vertical"
         preserve={false}
@@ -291,7 +265,7 @@ export default function ConnectionForm({
             <Form.Item label="密码" name="password" style={{ minWidth: 200 }}>
               <Input.Password
                 placeholder={
-                  initial ? '（留空表示不修改）' : '（可选）'
+                  initial ? '原地址和账号可留空，变更后请重新输入' : '（可选）'
                 }
                 autoComplete="new-password"
               />

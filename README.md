@@ -22,6 +22,12 @@ macOS support is on the roadmap but not yet wired up. See [Roadmap](#roadmap).
 - **Localized UI** — Ant Design `zhCN` locale, dialogs and messages in Chinese
 - **Appearance settings** — File → Settings offers light, dark, and system themes with a saved preference; the workspace starts directly below the native menu. See the [v0.4.1 release notes](docs/releases/v0.4.1.md).
 
+## Query workbench development preview
+
+The [phase one changes](docs/releases/2026-12-22-phase-one-query-workbench.md) are available from source and are separate from the 0.4.1 downloads. Open a resource and select **查询**, **简单查询** or **Solr 查询** as available. In the DSL editor, **目标字段** looks up the actual destination. **Ctrl+Enter** runs the active query. **停止** cancels the client request. Opening a history entry fills an editor without executing it.
+
+**查询保存设置** applies to one connection. Drafts start in memory and history stores summaries by default. Opt in separately to restore drafts after restart or retain history bodies. You can disable history and explicitly clear stored drafts or history. Query text is local plaintext and may contain business data. Known credential patterns are omitted, but arbitrary sensitive text can escape detection. The history drawer only clears the displayed target and query type.
+
 ## Tech stack
 
 - **Electron 32** (main + preload + renderer)
@@ -32,6 +38,7 @@ macOS support is on the roadmap but not yet wired up. See [Roadmap](#roadmap).
 - **electron-store 8** for persisting connection configs
 - **Zustand** for renderer state
 - **electron-builder 25** for packaging
+- [**native/**](native/README.md) contains a dependency-free Rust core and a separate ES 8 test probe. Both run independently of the Electron client.
 
 ## Repository layout
 
@@ -41,6 +48,7 @@ src/
   preload/      typed contextBridge surface exposed to the renderer as window.searchApi
   renderer/     React app (Vite root)
   shared/       ipc.ts — channel constants + payload/result types shared by all three layers
+native/         staged Rust core contracts for the future Tauri backend
 build/          electron-builder resources (installer.nsh, icon if added later)
 ai-dev-steps/   Version plans, release notes, and collaboration templates
 ```
@@ -123,11 +131,11 @@ templates/                   collaboration, review, and bug-fix templates
 ### Future plans
 
 - **macOS support** — wiring up `dist:mac` (DMG + ZIP, Intel + Apple Silicon) is deferred. electron-builder only supports `--mac` on macOS itself, so this will land alongside a `macos-latest` GitHub Actions runner rather than as a local Windows run.
-- **Multi-engine support** — built-in Elasticsearch, OpenSearch, and Solr adapters are available in 0.4.0. The compatibility target is Elasticsearch 6.x–9.x, OpenSearch 1.x/2.x, and Solr 8/9. Fixtures and unit/contract tests are available; live servers and Electron UI still require release-gate verification.
+- **Multi-engine support** — built-in adapters target Elasticsearch 6.x–9.x, OpenSearch 1.x/2.x and Solr 8/9. See the [compatibility matrix](docs/COMPATIBILITY.md) for tested versions and remaining release checks.
 
 ### Executable follow-up route
 
-The next work is ordered by risk and reuse. Each phase should close its fixture tests, live-server checks, UI checks, and release documentation before the next phase starts.
+The [workbench roadmap](docs/plans/2026-12-22-search-workbench-upgrade-roadmap.md) prioritizes reliable queries, field discovery, result comparison and a separately evaluated native preview. The table below groups the longer-term work.
 
 | Priority | Focus | Deliverables |
 |---|---|---|
@@ -143,9 +151,9 @@ External plugins and on-demand downloads remain a later boundary. They should fo
 | Area | Current evidence | Still required |
 |---|---|---|
 | Architecture and IPC | capability manifests, typed preload bridge, and source-level checks | live protocol and security review |
-| Adapter behavior | deterministic fixtures and contract tests for ES/OpenSearch/Solr | real ES 6.x–9.x, OpenSearch 1.x/2.x, and Solr 8/9 servers |
-| Renderer behavior | capability gating and engine-specific query/transfer controls in source | Electron UI checks for loading, empty, error, success, cancellation, and destructive confirmation |
-| Build | `npm run typecheck`, `npm test`, and `npm run build` | run and record `npm run pack`/Windows installers in a stable Node.js 20+ environment |
+| Adapter behavior | [Isolated live checks](tests/live/README.md) on ES 6.2.4, 6.3.2, 6.6.1 and 8.6.1, including Basic and permissions on 8.6.1 | ES 7/9, OpenSearch 1/2, Solr 8/9, TLS and broader operation coverage |
+| Renderer behavior | Real Electron query, cancel, empty, error, confirmation and restart checks. OpenSearch and Solr use HTTP fixtures | Wider display and accessibility checks, live non-ES servers |
+| Build | Local type checks, Vitest, production build and [preview verification](docs/releases/2026-12-22-phase-one-query-workbench.md) | Clean Windows installer, upgrade and rollback |
 
 The [0.4.0 continuation record](docs/releases/0.4.0-continuation-2026-10-17.md) records the resumed work, exact local verification commands, packaging limitations, and remaining release gates. Import preview and execution use the connection manifest: native Solr JSON fields are preserved, while ES/OpenSearch CSV `_id` columns restore document IDs.
 

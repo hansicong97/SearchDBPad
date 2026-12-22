@@ -100,6 +100,11 @@ import {
   listDslFavorites,
   updateDslFavorite
 } from './services/dslFavorite.service'
+import {
+  clearQueryHistory, configureQueryWorkbench, deleteQueryHistory,
+  listQueryHistory, loadQueryWorkbench, previewQueryCleanup, saveQueryWorkbench
+} from './services/queryWorkbench.service'
+import { flushQueryHistory } from './store/queryWorkbenchStore'
 
 const isDev = process.env.NODE_ENV === 'development'
 const approvedExportPaths = new Map<number, Set<string>>()
@@ -305,6 +310,23 @@ function registerIpcHandlers(): void {
   )
   ipcMain.handle(IpcChannels.DslFavoriteDelete, (_evt, id) =>
     deleteDslFavorite(id)
+  )
+
+  /* Query workbench persistence (A1). The service owns runtime validation,
+   * migration and redaction. Existing connection/favorite stores remain
+   * independent and are never rewritten by these handlers. */
+  ipcMain.handle(IpcChannels.QueryWorkbenchLoad, (_evt, request) => loadQueryWorkbench(request))
+  ipcMain.handle(IpcChannels.QueryWorkbenchSave, (_evt, request) => saveQueryWorkbench(request))
+  ipcMain.handle(IpcChannels.QueryWorkbenchPreviewCleanup, (_evt, request) => previewQueryCleanup(request))
+  ipcMain.handle(IpcChannels.QueryWorkbenchConfigure, (_evt, request) => configureQueryWorkbench(request))
+  ipcMain.handle(IpcChannels.QueryHistoryList, (_evt, request) =>
+    listQueryHistory(request)
+  )
+  ipcMain.handle(IpcChannels.QueryHistoryDelete, (_evt, request) =>
+    deleteQueryHistory(request)
+  )
+  ipcMain.handle(IpcChannels.QueryHistoryClear, (_evt, request) =>
+    clearQueryHistory(request)
   )
 
   /* Document search (phase 5) */
@@ -617,7 +639,22 @@ function buildAppMenu(dev: boolean): Menu {
   return Menu.buildFromTemplate(template)
 }
 
-app.whenReady().then(() => {
+// One writer per userData profile. A second owner cannot distinguish an
+// interrupted query from a query still running in the original process.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  void app.whenReady().then(startDesktop)
+}
+
+function startDesktop(): void {
   Menu.setApplicationMenu(buildAppMenu(isDev))
   registerIpcHandlers()
   createWindow()
@@ -627,7 +664,7 @@ app.whenReady().then(() => {
       createWindow()
     }
   })
-})
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -636,6 +673,9 @@ app.on('window-all-closed', () => {
 })
 
 let quitPending = false
+app.on('will-quit', () => {
+  try { flushQueryHistory() } catch { /* Optional history must never block shutdown. */ }
+})
 app.on('before-quit', (event) => {
   if (!hasActiveJobs()) return
   event.preventDefault()

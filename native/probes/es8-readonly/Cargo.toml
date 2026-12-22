@@ -1,0 +1,13 @@
+[package]
+name = "es8-readonly"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep transport and decoding libraries out of the offline domain workspace.
+[workspace]
+
+[dependencies]
+searchdbpad-core = { path = "../../crates/searchdbpad-core" }
+serde_json = "1"
+ureq = { version = "3", default-features = false }

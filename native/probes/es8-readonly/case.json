@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "kind": "query",
+  "payload": {
+    "connectionId": "es-fixture",
+    "resourceName": "sdbp-orders-c",
+    "queryLanguage": "elasticsearch-dsl",
+    "requestSeq": 850,
+    "query": {
+      "query": { "term": { "sku": "000777" } },
+      "sort": [{ "count": "desc" }],
+      "size": 2
+    }
+  }
+}

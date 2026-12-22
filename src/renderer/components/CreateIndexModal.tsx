@@ -42,6 +42,7 @@ import {
 } from 'antd'
 import { useWorkspaceStore } from '../stores/workspace.store'
 import type { IndexDetailTabKey } from '../stores/workspace.store'
+import { selectReadyCapabilities, workspaceActions } from '../utils/workspaceCapabilities'
 
 const { Text } = Typography
 
@@ -66,7 +67,8 @@ export default function CreateIndexModal({
 }: Props): JSX.Element {
   const activeConnectionId = useWorkspaceStore((s) => s.activeConnectionId)
   const indexList = useWorkspaceStore((s) => s.indices)
-  const capabilities = useWorkspaceStore((s) => s.capabilities)
+  const capabilities = useWorkspaceStore(selectReadyCapabilities)
+  const { canManageIndexes, tabs } = workspaceActions(capabilities)
   const createIndex = useWorkspaceStore((s) => s.createIndex)
 
   const [name, setName] = useState('')
@@ -112,11 +114,11 @@ export default function CreateIndexModal({
 
   const ready = useMemo(() => {
     if (!activeConnectionId) return false
-    if (capabilities?.indexManagement !== true) return false
+    if (!canManageIndexes) return false
     if (!name.trim()) return false
     if (settingsError || mappingsError) return false
     return true
-  }, [activeConnectionId, capabilities, name, settingsError, mappingsError])
+  }, [activeConnectionId, canManageIndexes, name, settingsError, mappingsError])
 
   /* V0.3.10 F-3 (revised): the modal no longer handles file picks.
    *  Both commit buttons go through the same create + intent path;
@@ -126,11 +128,11 @@ export default function CreateIndexModal({
     intent: { tab: IndexDetailTabKey }
   ): Promise<void> => {
     if (!activeConnectionId) return
-    if (capabilities?.indexManagement !== true) {
+    if (!canManageIndexes) {
       setErrorMsg('当前搜索引擎不支持索引管理')
       return
     }
-    if (!ready) return
+    if (!ready || (intent.tab === 'import' && !tabs.import)) return
     setErrorMsg(null)
     setSubmitting(true)
     try {
@@ -182,7 +184,7 @@ export default function CreateIndexModal({
             type="primary"
             onClick={() => void handleSubmit({ tab: 'import' })}
             loading={submitting}
-            disabled={!ready}
+            disabled={!ready || !tabs.import}
           >
             导入数据
           </Button>

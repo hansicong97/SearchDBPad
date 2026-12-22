@@ -25,7 +25,7 @@
  *   - Per-row actions include a delete confirmation popover.
  */
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   App as AntdApp,
   Button,
@@ -47,6 +47,7 @@ import {
   SearchOutlined
 } from '@ant-design/icons'
 import { useWorkspaceStore } from '../stores/workspace.store'
+import { selectReadyCapabilities, workspaceActions } from '../utils/workspaceCapabilities'
 import type { SearchResourceInfo } from '@shared/searchEngine'
 import CreateIndexModal from './CreateIndexModal'
 
@@ -112,7 +113,7 @@ export default function IndexList({ onSelect }: Props): JSX.Element {
   const totalCount = useWorkspaceStore((s) => s.indexCount)
   const fetchIndices = useWorkspaceStore((s) => s.fetchIndices)
   const activeConnectionId = useWorkspaceStore((s) => s.activeConnectionId)
-  const capabilities = useWorkspaceStore((s) => s.capabilities)
+  const capabilities = useWorkspaceStore(selectReadyCapabilities)
   const deleteIndex = useWorkspaceStore((s) => s.deleteIndex)
   // V0.3.1 A-1: per-row close / open lifecycle actions. Each holds
   // its own loading flag so the other buttons on the same row keep
@@ -135,9 +136,12 @@ export default function IndexList({ onSelect }: Props): JSX.Element {
 
   // Generic collections and cores retain their own model; only declared
   // index capabilities expose Elasticsearch-style metrics and controls.
-  const canManageIndexes = capabilities?.indexManagement === true
-  const canOpenCloseIndexes = capabilities?.openCloseIndex === true
+  const { canManageIndexes, canOpenCloseIndexes } = workspaceActions(capabilities)
   const showIndexMetrics = capabilities?.indices === true
+
+  useEffect(() => {
+    if (!canManageIndexes) setCreateOpen(false)
+  }, [canManageIndexes])
 
   const filtered = useMemo<SearchResourceInfo[]>(() => {
     const q = keyword.trim().toLowerCase()
@@ -436,7 +440,7 @@ export default function IndexList({ onSelect }: Props): JSX.Element {
       </div>
 
       <CreateIndexModal
-        open={createOpen}
+        open={canManageIndexes && createOpen}
         onClose={() => setCreateOpen(false)}
         onCreated={(name, intent) => {
           // V0.3.10 F-3: the modal's 导入数据 button lands on the

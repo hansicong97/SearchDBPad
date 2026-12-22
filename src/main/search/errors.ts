@@ -121,8 +121,10 @@ export function toPublicSearchError(error: unknown, operation: string): PublicSe
   return {
     code,
     operation,
-    message: code === 'http_error' && status
-      ? `服务器请求失败（HTTP ${status}），请检查请求和服务器状态`
-      : PUBLIC_ERROR_MESSAGES[code]
+    message: code === 'auth_failed' && status === 403
+      ? '当前账号无权执行此操作，请检查资源权限'
+      : code === 'http_error' && status
+        ? `服务器请求失败（HTTP ${status}），请检查请求和服务器状态`
+        : PUBLIC_ERROR_MESSAGES[code]
   }
 }

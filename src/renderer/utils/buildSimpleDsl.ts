@@ -11,15 +11,10 @@
  * forwards it verbatim.
  */
 
-/** Operators the form exposes. The labels are in `zh-CN` to match the UI. */
-export type SimpleOperator =
-  | 'term'
-  | 'match'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte'
-  | 'exists'
+import type { SimpleQueryOperator } from '@shared/ipc'
+import { hasUnsafeJsonNumber } from './queryNumbers'
+
+export type SimpleOperator = SimpleQueryOperator
 
 export interface SimpleOperatorOption {
   value: SimpleOperator
@@ -49,11 +44,11 @@ export function coerceSimpleValue(raw: string): unknown {
   if (v === 'false') return false
   if (/^-?\d+$/.test(v)) {
     const n = Number.parseInt(v, 10)
-    return Number.isFinite(n) ? n : v
+    return Number.isSafeInteger(n) && !/^-?0\d/.test(v) ? n : v
   }
   if (/^-?\d+\.\d+$/.test(v)) {
     const n = Number.parseFloat(v)
-    return Number.isFinite(n) ? n : v
+    return !/^-?0\d/.test(v) && !hasUnsafeJsonNumber(v) ? n : v
   }
   return v
 }

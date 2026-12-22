@@ -28,6 +28,7 @@
  * touches the network.
  */
 
+import { hasUnsafeJsonNumber } from '../utils/queryNumbers'
 import { create } from 'zustand'
 import { useConnectionStore } from './connection.store'
 import type {
@@ -42,6 +43,8 @@ import type {
   DocumentWriteResult,
   DslFavorite,
   DslFavoriteInput,
+  QueryDraftForm,
+  QueryEditorState,
   ImportExecuteRequest,
   ImportExecuteResult,
   IndexCreateRequest,
@@ -360,7 +363,7 @@ interface WorkspaceState {
 
   /** Create a new tab and switch to it. Returns the new tab's id
    *  so the caller can use it as a controlled value if needed. */
-  addDslTab: (opts?: { indexName?: string; title?: string }) => string
+  addDslTab: (opts?: { indexName?: string; title?: string; dsl?: string }) => string
   /** Close a tab. If the closed tab was active, switch to the
    *  adjacent one (next by default, previous at the end). */
   closeDslTab: (id: string) => void
@@ -391,7 +394,8 @@ interface WorkspaceState {
     connectionId: string,
     index: string,
     body: Record<string, unknown>,
-    queryLanguage?: SearchQueryLanguage
+    queryLanguage?: SearchQueryLanguage,
+    form?: QueryDraftForm
   ) => Promise<ApiResponse<DocumentSearchResult> | null>
 
   /* Phase 7 actions: document CRUD. Each action returns the IPC
@@ -497,6 +501,9 @@ interface WorkspaceState {
     id: string
   ) => Promise<ApiResponse<{ id: string }> | null>
 
+  restoreDslTabsFromDrafts: (editors: QueryEditorState[], replacePlaceholder?: boolean) => void
+  stopSimpleQuery: () => void
+
   /* Phase 13: import via IPC. Used by ImportPanel and by
    * CreateIndexModal for the "create-and-import" flow. On success the
    * current document browse page is refreshed if it is the same
@@ -529,6 +536,14 @@ function defaultBrowseBody(
     from: (page - 1) * pageSize,
     size: pageSize
   }
+}
+
+function loadSelectedResource(state: WorkspaceState): void {
+  const { activeConnectionId: id, selectedIndex: name, capabilities: caps } = state
+  if (!id || !name || !caps || state.capabilitiesLoading || state.capabilitiesError) return
+  if (caps.schema) void state.fetchMapping(id, name)
+  if (caps.indexManagement && caps.settings) void state.fetchSettings(id, name)
+  if (caps.documentQuery) void state.fetchDocumentPage(id, name, state.documentPage, state.documentPageSize)
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
@@ -608,6 +623,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   dslFavorites: [],
   dslFavoritesLoading: false,
   dslFavoritesError: null,
+
 
   /* V0.3.10 F-3 / F-4: one-shot intent that asks the detail panel
    * to land on a specific tab (and optionally hand off an import
@@ -691,17 +707,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       shardsLoading: false,
       shardsError: null
     })
-    if (id) {
-      void get().fetchCluster(id)
-      void get().fetchIndices(id)
-      void get().fetchServerInfo(id)
-      void get().fetchCapabilities(id)
-      // V0.3.4 A-4 + A-5: aliases and templates are both
-      // connection-scoped, so they get fetched up front on
-      // connection change rather than lazily on tab open.
-      void get().fetchAliases(id)
-      void get().fetchTemplates(id)
-    }
+    if (id) void get().refreshAll()
   },
 
   fetchCluster: async (connectionId) => {
@@ -762,7 +768,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const id = get().activeConnectionId
     if (!id) return
     await Promise.all([
-      get().fetchCluster(id),
       get().fetchIndices(id),
       get().fetchServerInfo(id),
       get().fetchCapabilities(id)
@@ -795,11 +800,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ capabilitiesLoading: true, capabilitiesError: null, capabilitiesRequestSeq: requestSeq })
     const res = await workspaceRequest(() => window.searchApi.searchEngine.capabilities(connectionId))
     if (get().activeConnectionId !== connectionId || get().capabilitiesRequestSeq !== requestSeq) return
+    const engine = useConnectionStore.getState().connections.find(row => row.id === connectionId)?.engineType ?? 'elasticsearch'
+    const ready = res.success && res.data?.connectionId === connectionId && res.data.engineType === engine
+      ? res.data.capabilities : null
     set({
       capabilitiesLoading: false,
-      capabilities: res.success && res.data ? res.data.capabilities : null,
-      capabilitiesError: res.success && res.data ? null : res.error?.message ?? '获取引擎能力失败'
+      capabilities: ready ?? null,
+      capabilitiesError: ready ? null : res.error?.message ?? '获取引擎能力失败，请刷新后重试'
     })
+    if (!ready) return
+    // Selection may precede the probe. Fetch compatible document/schema
+    // metadata now without executing a restored simple or DSL editor.
+    loadSelectedResource(get())
+    if (ready.indexManagement) {
+      await Promise.all([
+        get().fetchCluster(connectionId),
+        ready.aliases && get().fetchAliases(connectionId),
+        ready.indexTemplates && get().fetchTemplates(connectionId)
+      ])
+    }
   },
 
   selectIndex: (name) => {
@@ -881,11 +900,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       shardsLoading: false,
       shardsError: null
     })
-    if (id) {
-      void get().fetchMapping(id, name)
-      void get().fetchSettings(id, name)
-      void get().fetchDocumentPage(id, name, 1, DEFAULT_PAGE_SIZE)
-    }
+    if (id) loadSelectedResource(get())
   },
 
   /* V0.3.10 F-3 / F-4: navigate to `name` AND record a one-shot
@@ -1069,9 +1084,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       id,
       title,
       indexName: opts?.indexName?.trim() || currentIndex,
-      dsl: get().activeConnectionId && queryLanguageForConnection(get().activeConnectionId!) === 'solr'
+      dsl: opts?.dsl ?? (get().activeConnectionId && queryLanguageForConnection(get().activeConnectionId!) === 'solr'
         ? '{\n  "q": "*:*",\n  "rows": 20\n}'
-        : DEFAULT_DSL_BODY,
+        : DEFAULT_DSL_BODY),
       results: null,
       loading: false,
       error: null
@@ -1130,7 +1145,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   updateDslTabContent: (id, dsl) => {
     cancelPendingDslQuery(id)
     set((s) => ({
-      dslTabs: get()._patchTab(s.dslTabs, id, { dsl, loading: false }),
+      dslTabs: get()._patchTab(s.dslTabs, id, { dsl, loading: false, results: null, error: null }),
       dslRequestSeq: { ...s.dslRequestSeq, [id]: allocateQueryRequestSeq() }
     }))
   },
@@ -1173,7 +1188,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       parsed = JSON.parse(tab.dsl) as Record<string, unknown>
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = '请检查引号、括号和逗号'
       set((s) => ({
         dslTabs: get()._patchTab(s.dslTabs, id, {
           error: `DSL JSON 解析失败：${msg}`,
@@ -1182,6 +1197,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         })
       }))
       return { success: false, error: { message: `DSL JSON 解析失败：${msg}` } }
+    }
+    if (hasUnsafeJsonNumber(tab.dsl)) {
+      const message = '数值超出安全精度，请将编号加上引号或调整数值后再执行'
+      set(s => ({ dslTabs: get()._patchTab(s.dslTabs, id, { loading: false, results: null, error: message }) }))
+      return { success: false, error: { message } }
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       set((s) => ({
@@ -1203,6 +1223,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       resourceName: indexName,
       queryLanguage: queryLanguageForConnection(connectionId),
       query: parsed,
+      history: { record: true, source: 'dsl', title: tab.title, dsl: tab.dsl },
       requestSeq
     }))
     const compatibleRes = toDocumentSearchResponse(res)
@@ -1259,7 +1280,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   /* ------------------- Phase 6 actions ------------------- */
 
-  runSimpleQuery: async (connectionId, index, body, queryLanguage) => {
+  stopSimpleQuery: () => {
+    cancelSearchQuery(pendingSimpleQuery)
+    pendingSimpleQuery = null
+    set({ simpleLoading: false, simpleResults: null, simpleError: null, simpleRequestSeq: allocateQueryRequestSeq() })
+  },
+
+  runSimpleQuery: async (connectionId, index, body, queryLanguage, form) => {
     if (
       get().activeConnectionId !== connectionId ||
       get().selectedIndex !== index
@@ -1274,6 +1301,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       resourceName: index,
       queryLanguage: queryLanguage ?? queryLanguageForConnection(connectionId),
       query: body,
+      history: { record: true, source: 'simple', form },
       requestSeq
     }))
     if (pendingSimpleQuery?.requestSeq === requestSeq) pendingSimpleQuery = null
@@ -1629,6 +1657,33 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!res.success) return res
     await get().fetchDslFavorites()
     return res
+  },
+
+  restoreDslTabsFromDrafts: (editors, replacePlaceholder = false) => {
+    const current = get()
+    if (!current.activeConnectionId || !current.selectedIndex) return
+    const keep = replacePlaceholder ? [] : current.dslTabs
+    const existing = new Set(keep.map(tab => tab.id))
+    const restored = editors.filter(editor => !existing.has(editor.id) && typeof editor.dsl === 'string')
+    const tabs: DslTab[] = restored.map(editor => ({
+      id: editor.id,
+      title: editor.title,
+      indexName: editor.targetName ?? current.selectedIndex!,
+      dsl: editor.dsl!,
+      results: null,
+      loading: false,
+      error: null
+    }))
+    if (tabs.length) {
+      if (replacePlaceholder) current.dslTabs.forEach(tab => cancelPendingDslQuery(tab.id))
+      // A legacy simple-query replay may already have opened a new DSL tab.
+      set({
+        dslTabs: [...tabs, ...keep],
+        activeDslTabId: (replacePlaceholder ? null : current.activeDslTabId) ?? restored.find(editor => editor.active)?.id ?? tabs[0].id
+      })
+    } else if (!current.dslTabs.length) {
+      current.addDslTab()
+    }
   },
 
   /* ------------------- Phase 13: import action ------------------- */

@@ -24,6 +24,12 @@ macOS 支持已列入路线图，暂未实装。详见 [路线图](#路线图)�
 - **本地化 UI** — Ant Design `zhCN` 文案，对话框与提示信息均为中文
 - **外观设置** — “文件 → 设置”可选择浅色、深色或跟随系统，并保存偏好；工作区直接从原生菜单下方开始。详见 [v0.4.1 发布说明](docs/releases/v0.4.1.md)。
 
+## 查询工作台开发预览
+
+[第一阶段改动](docs/releases/2026-12-22-phase-one-query-workbench.md)可从当前源码体验，已发布的 0.4.1 安装包不包含这些功能。进入资源后，按引擎选择**查询**、**简单查询**或 **Solr 查询**。在 DSL 编辑器里，**目标字段**读取当前执行目标的字段。按 **Ctrl+Enter** 执行，点**停止**取消客户端请求。打开历史只回填编辑器，不会执行查询。
+
+**查询保存设置**按连接生效。默认草稿仅在本次会话保留，历史只记录摘要。重启恢复草稿、保存历史正文可分别开启，也可以关闭记录、主动清理已有草稿或历史。正文以明文保存在本机，可能包含业务数据。已知凭据模式会被排除，无法识别所有敏感内容。历史抽屉的清空操作只影响当前目标和查询类型。
+
 ## 技术栈
 
 - **Electron 32**（主进程 + 预加载 + 渲染进程）
@@ -34,6 +40,7 @@ macOS 支持已列入路线图，暂未实装。详见 [路线图](#路线图)�
 - **electron-store 8** — 持久化连接配置
 - **Zustand** — 渲染端状态管理
 - **electron-builder 25** — 打包
+- [**native/**](native/README.md) 包含无第三方依赖的 Rust 核心和单独的 ES 8 测试程序，两者都独立于 Electron 客户端运行。
 
 ## 目录结构
 
@@ -43,6 +50,7 @@ src/
   preload/      通过 contextBridge 暴露给渲染端的 typed window.searchApi 表面
   renderer/     React 应用（Vite 根目录）
   shared/       ipc.ts — 三层共用的 channel 常量与请求/响应类型
+native/         分阶段迁移使用的 Rust 核心契约
 build/          electron-builder 资源（installer.nsh，后续可放图标）
 ai-dev-steps/   版本计划、发布说明与协作模板
 ```
@@ -125,11 +133,11 @@ templates/                   协作、审查与 Bug 修复模板
 ### 未来计划
 
 - **macOS 支持** — `dist:mac`（DMG + ZIP，Intel + Apple Silicon）暂未接入。原因是 electron-builder 只允许在 macOS 本机跑 `--mac`，从 Windows / Linux 上调会直接报 `Build for macOS is supported only on macOS`。后续会配 `macos-latest` GitHub Actions runner 一起做掉，而不是让 Windows 本地能跑。
-- **多搜索引擎支持** — 0.4.0 已内置 Elasticsearch、OpenSearch 和 Solr adapter。目标兼容范围为 Elasticsearch 6.x–9.x、OpenSearch 1.x/2.x 和 Solr 8/9。当前已有 fixtures 及 unit/contract tests；真实服务器和 Electron UI 仍是发布门槛。
+- **多搜索引擎支持** — 内置适配器面向 Elasticsearch 6.x–9.x、OpenSearch 1.x/2.x 和 Solr 8/9。已测版本和剩余发布检查见[兼容矩阵](docs/COMPATIBILITY.md)。
 
 ### 可执行的后续路线
 
-后续工作按风险和复用价值排序。每个阶段都应先完成 fixtures、真实服务器检查、UI 检查和发布文档，再进入下一阶段。
+[工作台路线图](docs/plans/2026-12-22-search-workbench-upgrade-roadmap.md)依次安排查询可靠性、字段浏览与结果对比，同期独立评估原生预览。下表按领域汇总长期工作。
 
 | 优先级 | 重点 | 交付内容 |
 |---|---|---|
@@ -145,9 +153,9 @@ templates/                   协作、审查与 Bug 修复模板
 | 范围 | 当前证据 | 仍需完成 |
 |---|---|---|
 | 架构与 IPC | capability manifest、typed preload bridge 和源码检查 | 真实协议及安全审查 |
-| Adapter 行为 | ES/OpenSearch/Solr 的确定性 fixtures 与 contract tests | 真实 ES 6.x–9.x、OpenSearch 1.x/2.x、Solr 8/9 服务器 |
-| Renderer 行为 | 能力门控和引擎专用查询/传输控制已接入源码 | Electron UI 的 loading、empty、error、success、cancellation、破坏性确认检查 |
-| 构建 | `npm run typecheck`、`npm test`、`npm run build` | 在稳定 Node.js 20+ 环境执行并记录 `npm run pack`/Windows 安装包 |
+| 适配器 | [隔离实服检查](tests/live/README.md)覆盖 ES 6.2.4、6.3.2、6.6.1、8.6.1，另在 8.6.1 验证 Basic 和权限 | ES 7/9、OpenSearch 1/2、Solr 8/9 实服，TLS 和更多操作 |
+| 界面 | 真实 Electron 窗口覆盖查询、取消、空结果、错误、确认和重启。OpenSearch 与 Solr 使用模拟 HTTP 响应 | 更多显示尺寸、无障碍检查和非 ES 实服 |
+| 构建 | 本机类型检查、Vitest、生产构建和[预览版验证](docs/releases/2026-12-22-phase-one-query-workbench.md) | 干净 Windows 电脑的安装、升级和回退 |
 
 [0.4.0 续做记录](docs/releases/0.4.0-continuation-2026-10-17.md) 记录了恢复开发后的改动、实际验证命令、打包限制和剩余发布门槛。导入预览与执行按连接 manifest 选择解析规则：Solr 原生 JSON 字段保持不变，ES/OpenSearch CSV 的 `_id` 列用于还原文档 ID。
 

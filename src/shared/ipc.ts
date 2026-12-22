@@ -90,6 +90,15 @@ export const IpcChannels = {
   DslFavoriteUpdate: 'dsl-favorite:update',
   DslFavoriteDelete: 'dsl-favorite:delete',
 
+  /* Query workbench persistence (A1) */
+  QueryWorkbenchLoad: 'query-workbench:load',
+  QueryWorkbenchSave: 'query-workbench:save',
+  QueryWorkbenchPreviewCleanup: 'query-workbench:preview-cleanup',
+  QueryWorkbenchConfigure: 'query-workbench:configure',
+  QueryHistoryList: 'query-history:list',
+  QueryHistoryDelete: 'query-history:delete',
+  QueryHistoryClear: 'query-history:clear',
+
   /* Document search (phase 5) */
   DocumentSearch: 'document:search',
 
@@ -951,8 +960,181 @@ export interface ApiResponse<T> {
   }
 }
 
+/* ------------------- Query workbench persistence (A1) ------------------- */
+
+/** The on-disk format is deliberately versioned independently from the app
+ * version. A future renderer or Rust core can migrate this contract without
+ * changing the meaning of an existing connection or favorite. */
+export const QUERY_WORKBENCH_SCHEMA_VERSION = 2 as const
+export const QUERY_HISTORY_MAX_ENTRIES = 500
+export const QUERY_DRAFT_MAX_ENTRIES = 100
+export const QUERY_HISTORY_MAX_BYTES = 10 * 1024 * 1024
+export const QUERY_DRAFT_MAX_BYTES = 2 * 1024 * 1024
+export const QUERY_MAX_ENTRY_BYTES = 256 * 1024
+
+export type QueryDraftKind = 'dsl' | 'simple' | 'solr'
+export type QueryHistorySource = 'dsl' | 'simple'
+export type QueryHistoryStatus =
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+
+/** A Solr form is kept as strings because the editor must restore exactly
+ * what the user typed. Numeric validation happens when the user executes. */
+export interface SolrQueryDraftForm {
+  q: string
+  fq: string[]
+  sort: string
+  start: string
+  rows: string
+}
+
+export const SIMPLE_QUERY_OPERATORS = ['term', 'match', 'gt', 'gte', 'lt', 'lte', 'exists'] as const
+export type SimpleQueryOperator = (typeof SIMPLE_QUERY_OPERATORS)[number]
+
+/** ES/OpenSearch simple-query values are also kept as editor strings. */
+export interface SimpleQueryDraftForm {
+  field: string
+  operator: SimpleQueryOperator
+  value: string
+}
+
+export type QueryDraftForm = SolrQueryDraftForm | SimpleQueryDraftForm
+
+export interface QueryDraftContext {
+  connectionId: string
+  /** Resource that owns the tabs, independent of the editable query target. */
+  resourceName: string
+  queryLanguage: SearchQueryLanguage
+  kind: QueryDraftKind
+}
+
+/** Exact editor text may be incomplete JSON. Never use the draft as an
+ * executable request without validating it again. */
+export interface QueryEditorState {
+  id: string
+  title: string
+  targetName?: string
+  dsl?: string
+  form?: QueryDraftForm
+  active: boolean
+}
+
+export interface QueryDraft extends QueryDraftContext, QueryEditorState {
+  schemaVersion: typeof QUERY_WORKBENCH_SCHEMA_VERSION
+  /** Set by the main process on every save. Older rows have no revision. */
+  revision?: string
+  position: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface QueryPreferences {
+  connectionId: string
+  persistDrafts: boolean
+  history: 'off' | 'summary' | 'full'
+}
+
+export interface QueryCleanupRequest {
+  connectionId: string
+}
+
+/** Identifiers only. Draft revisions protect edits made while confirming. */
+export interface QueryCleanupSnapshot extends QueryCleanupRequest {
+  drafts: { id: string; revision: string }[]
+  historyIds: string[]
+}
+
+export interface QueryConfigureRequest extends QueryPreferences {
+  /** Explicit confirmation to remove previously stored data for this connection. */
+  removeDrafts?: boolean
+  removeHistory?: boolean
+  cleanup?: QueryCleanupSnapshot
+}
+
+export interface QueryWorkbenchSnapshot {
+  preferences: QueryPreferences
+  drafts: QueryDraft[]
+}
+
+/** Replace one editor group atomically. Array order is tab order. */
+export interface QueryDraftBatch extends QueryDraftContext {
+  editors: QueryEditorState[]
+}
+
+export interface QueryDraftSaveResult {
+  saved: number
+  omitted: number
+  evicted: number
+}
+
+/** Renderer metadata stripped before passing the query to an adapter. */
+export interface QueryHistoryCapture {
+  record: boolean
+  source: QueryHistorySource
+  title?: string
+  form?: QueryDraftForm
+  dsl?: string
+}
+
+export interface QueryHistoryEntry {
+  schemaVersion: typeof QUERY_WORKBENCH_SCHEMA_VERSION
+  id: string
+  connectionId: string
+  resourceName: string
+  queryLanguage: SearchQueryLanguage
+  source: QueryHistorySource
+  title?: string
+  /** Optional replay data is absent in summary mode and for sensitive entries. */
+  form?: QueryDraftForm
+  dsl?: string
+  query: Record<string, unknown>
+  startedAt: string
+  finishedAt?: string
+  status: QueryHistoryStatus
+  clientDurationMs?: number
+  serverTook?: number
+  total?: number
+  totalRelation?: 'eq' | 'gte'
+  errorCode?: string
+  /** True for summary-only, sensitive or oversized queries. */
+  queryOmitted?: boolean
+}
+
+export interface QueryHistoryListRequest {
+  connectionId: string
+  resourceName: string
+  queryLanguage: SearchQueryLanguage
+  source: QueryHistorySource
+}
+
+export interface QueryHistoryDeleteRequest extends QueryHistoryListRequest {
+  id: string
+}
+
+/** Clear exactly the records displayed at confirmation, never late arrivals. */
+export interface QueryHistoryClearRequest extends QueryHistoryListRequest {
+  ids: string[]
+}
+
+export interface QueryHistoryClearResult {
+  removed: number
+}
+
+export interface QueryWorkbenchStoreData {
+  schemaVersion: typeof QUERY_WORKBENCH_SCHEMA_VERSION
+  preferences: QueryPreferences[]
+  drafts: QueryDraft[]
+  history: QueryHistoryEntry[]
+}
+
 export interface ResourceRequest { connectionId: string; resourceName: string; requestSeq?: number }
-export interface SearchQueryRequest extends Omit<SearchQueryInput, 'signal'> { connectionId: string }
+export interface SearchQueryRequest extends Omit<SearchQueryInput, 'signal'> {
+  connectionId: string
+  history?: QueryHistoryCapture
+}
 export interface RequestCancelRequest { connectionId: string; resourceName?: string; requestSeq: number }
 export type TaskOperation = 'reindex' | 'updateByQuery' | 'deleteByQuery'
 export interface EngineTaskRequest { connectionId: string; resourceName: string; operation: TaskOperation; body: Record<string, unknown> }

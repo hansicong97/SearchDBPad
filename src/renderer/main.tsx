@@ -40,7 +40,12 @@ function Root(): JSX.Element {
         cssVar: true,
         hashed: false,
         algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        token: { colorPrimary: '#1677ff' }
+        token: {
+          colorPrimary: isDark ? '#29a79e' : '#0b7c78',
+          colorInfo: isDark ? '#5cc7bb' : '#0b7c78',
+          fontFamily: "'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei', sans-serif",
+          borderRadius: 6
+        }
       }}
     >
       <AntdApp style={{ height: '100%', overflow: 'hidden' }}>

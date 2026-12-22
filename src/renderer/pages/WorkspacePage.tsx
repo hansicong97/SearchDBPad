@@ -1,44 +1,73 @@
 /**
- * Workspace page (phase 3 + 4 + 5 + layout fix in 13 + V0.3.4 A-5).
+ * The active connection workspace.
  *
- * Shown in the main content area when a connection is active in the
- * sidebar. Displays:
- *  - the active connection name + refresh + template entry
- *  - cluster info card
- *  - either the index list (default) or the index detail panel
- *    (when an index row has been clicked)
- *
- * Layout invariant (per the version 13 update plan):
- *   - The root fills the height of its parent.
- *   - The header row (title + refresh) is fixed at the top.
- *   - Below the header, the right side becomes a flex column:
- *       - ClusterInfoCard stays at its content height.
- *       - The detail / index list fills the remaining height and
- *         scrolls INDEPENDENTLY of the page (the page itself is
- *         overflow:hidden so it never scrolls).
- *
- * V0.3.4 A-5: a 「索引模板」 button in the workspace header opens
- * the TemplatePanel modal (connection-scoped, so it doesn't depend
- * on the index-detail view being visible).
+ * This page keeps the existing store subscriptions and child panels intact,
+ * while giving the renderer shell a clearer environment header and a calmer
+ * empty state.
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { App as AntdApp, Button, Card, Empty, Space, Tag, Typography } from 'antd'
-import { ReloadOutlined, SnippetsOutlined } from '@ant-design/icons'
+import { Alert, App as AntdApp, Button, Tag, Typography } from 'antd'
+import {
+  DatabaseOutlined,
+  ReloadOutlined,
+  SnippetsOutlined
+} from '@ant-design/icons'
 import ClusterInfoCard from '../components/ClusterInfoCard'
 import IndexDetailPanel from '../components/IndexDetailPanel'
 import IndexList from '../components/IndexList'
 import TemplatePanel from '../components/TemplatePanel'
 import { useConnectionStore } from '../stores/connection.store'
 import { useWorkspaceStore } from '../stores/workspace.store'
+import { selectReadyCapabilities, workspaceActions } from '../utils/workspaceCapabilities'
 
 const { Text, Title } = Typography
+
+type EnvironmentTone = 'ready' | 'syncing' | 'warning' | 'idle'
+
+function environmentState(
+  clusterLoading: boolean,
+  serverInfoLoading: boolean,
+  clusterError: string | null,
+  serverInfoError: string | null,
+  health: string | undefined
+): { label: string; tone: EnvironmentTone } {
+  if (clusterLoading || serverInfoLoading) {
+    return { label: '同步中', tone: 'syncing' }
+  }
+  if (clusterError || serverInfoError) {
+    return { label: '检查连接', tone: 'warning' }
+  }
+  if (health === 'green') return { label: '集群健康', tone: 'ready' }
+  if (health === 'yellow') return { label: '集群警告', tone: 'warning' }
+  if (health === 'red') return { label: '集群异常', tone: 'warning' }
+  return { label: '等待状态', tone: 'idle' }
+}
+
+// Unmount the entire template flow on a connection switch or capability loss.
+function TemplateAction(): JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button
+        className="workspace-action"
+        icon={<SnippetsOutlined />}
+        onClick={() => setOpen(true)}
+      >
+        索引模板
+      </Button>
+      <TemplatePanel open={open} onClose={() => setOpen(false)} />
+    </>
+  )
+}
 
 export default function WorkspacePage(): JSX.Element {
   const { message } = AntdApp.useApp()
 
   const activeId = useWorkspaceStore((s) => s.activeConnectionId)
   const refreshAll = useWorkspaceStore((s) => s.refreshAll)
+  const clusterInfo = useWorkspaceStore((s) => s.clusterInfo)
+  const clusterHealth = useWorkspaceStore((s) => s.clusterHealth)
   const clusterLoading = useWorkspaceStore((s) => s.clusterLoading)
   const indicesLoading = useWorkspaceStore((s) => s.indicesLoading)
   const clusterError = useWorkspaceStore((s) => s.clusterError)
@@ -51,24 +80,21 @@ export default function WorkspacePage(): JSX.Element {
   const settingsLoading = useWorkspaceStore((s) => s.settingsLoading)
   const documentError = useWorkspaceStore((s) => s.documentError)
   const documentLoading = useWorkspaceStore((s) => s.documentLoading)
-  // V0.3.6 B-2: DSL errors are now per-tab and surfaced inline
-  // inside DslQueryPanel; no global toast needed.
+  // DSL errors are scoped to their panel and remain visible inline.
   const simpleError = useWorkspaceStore((s) => s.simpleError)
   const simpleLoading = useWorkspaceStore((s) => s.simpleLoading)
 
-  // V0.3.0 §10.2: server engine info shown in the workspace header.
   const serverInfo = useWorkspaceStore((s) => s.serverInfo)
   const serverInfoError = useWorkspaceStore((s) => s.serverInfoError)
   const serverInfoLoading = useWorkspaceStore((s) => s.serverInfoLoading)
 
-  // V0.3.4 A-5: template panel visibility.
-  const [templateOpen, setTemplateOpen] = useState(false)
+  const capabilities = useWorkspaceStore(selectReadyCapabilities)
+  const capabilitiesError = useWorkspaceStore(s => s.capabilitiesError)
+  const capabilitiesLoading = useWorkspaceStore(s => s.capabilitiesLoading)
 
   const connections = useConnectionStore((s) => s.connections)
   const activeConnection = connections.find((c) => c.id === activeId) ?? null
 
-  // Surface IPC errors as a toast (the components themselves already show
-  // an inline error in their placeholders).
   useEffect(() => {
     if (clusterError && !clusterLoading) message.error(clusterError)
   }, [clusterError, clusterLoading, message])
@@ -92,156 +118,121 @@ export default function WorkspacePage(): JSX.Element {
   }, [serverInfoError, serverInfoLoading, message])
 
   const handleSelectIndex = useCallback(
-    (name: string) => {
-      selectIndex(name)
-    },
+    (name: string) => selectIndex(name),
     [selectIndex]
   )
 
-  const handleBack = useCallback(() => {
-    selectIndex(null)
-  }, [selectIndex])
+  const handleBack = useCallback(() => selectIndex(null), [selectIndex])
 
   if (!activeId || !activeConnection) {
     return (
-      <Card
-        style={{
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-          borderRadius: 0,
-          border: 0,
-          height: '100%'
-        }}
-        styles={{
-          body: {
-            padding: 24,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            alignItems: 'center',
-            height: '100%'
-          }
-        }}
-        title={
-          <Title level={4} style={{ margin: 0 }}>
-            工作台
+      <section className="workspace-shell workspace-shell--empty" aria-labelledby="workspace-empty-title">
+        <div className="workspace-empty">
+          <div className="workspace-empty__mark" aria-hidden="true">
+            <DatabaseOutlined />
+          </div>
+          <Title id="workspace-empty-title" level={1} className="workspace-empty__title">
+            选择一个连接
           </Title>
-        }
-      >
-        <Empty
-          description={
-            <Space direction="vertical" size={4}>
-              <Text strong>请从左侧选择一个连接</Text>
-              <Text type="secondary">
-                点击某个连接即可进入其工作台，查看集群信息和索引列表。
-              </Text>
-            </Space>
-          }
-        />
-      </Card>
+          <Text type="secondary" className="workspace-empty__description">
+            从左侧连接目录打开一个环境，查看集群状态和索引资源。
+          </Text>
+          <div className="workspace-empty__hints" aria-label="工作区提示">
+            <span>集群状态</span>
+            <span>索引浏览</span>
+            <span>文档查询</span>
+          </div>
+        </div>
+      </section>
     )
   }
 
-  const refreshing = clusterLoading || indicesLoading
+  const { canManageTemplates } = workspaceActions(capabilities)
+  const refreshing = clusterLoading || indicesLoading || capabilitiesLoading
+  const status: { label: string; tone: EnvironmentTone } =
+    capabilities && !capabilities.indexManagement && serverInfo && !serverInfoError
+      ? { label: '已连接', tone: 'ready' } : environmentState(
+    clusterLoading,
+    serverInfoLoading,
+    clusterError,
+    serverInfoError,
+    clusterHealth?.status
+  )
 
   return (
-    <Card
-      style={{
-        flex: 1,
-        minWidth: 0,
-        minHeight: 0,
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        borderRadius: 0,
-        border: 0
-      }}
-      title={
-        <Space>
-          <Title level={4} style={{ margin: 0 }}>
-            {activeConnection.name}
-          </Title>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {activeConnection.url}
-          </Text>
-          {serverInfo && (
-            <Tag
-              color="blue"
-              style={{ marginLeft: 4 }}
-              title={`${serverInfo.engineName} ${serverInfo.version} · major=${serverInfo.major} minor=${serverInfo.minor} patch=${serverInfo.patch}`}
+    <section className="workspace-shell" aria-labelledby="workspace-title">
+      <header className={'workspace-header' + (selectedIndex ? ' workspace-header--detail' : '')}>
+        <div className="workspace-heading">
+          <div className="workspace-heading__meta">
+            <span
+              className={`workspace-health workspace-health--${status.tone}`}
+              aria-live="polite"
             >
-              {serverInfo.engineName} {serverInfo.version}
-            </Tag>
-          )}
-        </Space>
-      }
-      extra={
-        <Space>
+              <span className="status-dot" aria-hidden="true" />
+              {status.label}
+            </span>
+          </div>
+          <div className="workspace-heading__title-row">
+            <Title id="workspace-title" level={1} className="workspace-title">
+              {activeConnection.name}
+            </Title>
+            <span className="workspace-endpoint" title={activeConnection.url} translate="no">
+              {activeConnection.url}
+            </span>
+          </div>
+          <div className="workspace-heading__tags">
+            {serverInfo && (
+              <Tag
+                className="workspace-engine-tag"
+                title={`${serverInfo.engineName} ${serverInfo.version} · major=${serverInfo.major} minor=${serverInfo.minor} patch=${serverInfo.patch}`}
+              >
+                <span translate="no">
+                  {serverInfo.engineName} {serverInfo.version}
+                </span>
+              </Tag>
+            )}
+            {clusterInfo?.clusterName && (
+              <span className="workspace-cluster-name" title={clusterInfo.clusterName}>
+                集群 · {clusterInfo.clusterName}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="workspace-actions">
+          {canManageTemplates && <TemplateAction key={activeId} />}
           <Button
-            icon={<SnippetsOutlined />}
-            onClick={() => setTemplateOpen(true)}
-          >
-            索引模板
-          </Button>
-          <Button
+            type="primary"
+            className="workspace-action workspace-action--primary"
             icon={<ReloadOutlined />}
             onClick={() => void refreshAll()}
             loading={refreshing}
           >
             刷新
           </Button>
-        </Space>
-      }
-      styles={{
-        body: {
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 0,
-          overflow: 'hidden',
-          flex: 1,
-          minHeight: 0,
-          padding: 0
-        }
-      }}
-    >
-      <div
-        style={{
-          flex: '0 0 auto',
-          borderBottom: '1px solid var(--ant-color-border-secondary)'
-        }}
-      >
-        <Card
-          size="small"
-          bordered={false}
-          style={{ borderRadius: 0 }}
-          styles={{ body: { padding: 12 } }}
-        >
-          <ClusterInfoCard />
-        </Card>
-      </div>
+        </div>
+      </header>
 
-      <div
-        style={{
-          flex: '1 1 auto',
-          minHeight: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden'
-        }}
-      >
+      {!selectedIndex && capabilities?.indexManagement && (
+        <div className="workspace-summary">
+          <ClusterInfoCard />
+        </div>
+      )}
+      {!selectedIndex && capabilitiesError && (
+        <Alert type="warning" showIcon message="无法读取当前引擎能力，写入已暂停。请检查连接后刷新。" />
+      )}
+
+      <div className="workspace-content">
         {selectedIndex ? (
-          <IndexDetailPanel indexName={selectedIndex} onBack={handleBack} />
+          <IndexDetailPanel
+            indexName={selectedIndex}
+            engineType={activeConnection.engineType}
+            onBack={handleBack}
+          />
         ) : (
           <IndexList onSelect={handleSelectIndex} />
         )}
       </div>
-
-      <TemplatePanel
-        open={templateOpen}
-        onClose={() => setTemplateOpen(false)}
-      />
-    </Card>
+    </section>
   )
 }

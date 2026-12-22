@@ -8,4 +8,17 @@
 
 The manifest is the source of truth at runtime. A format or query language absent from the manifest is rejected before network or output creation. Solr CSV preserves fields returned by Solr, including its configured unique key, and does not synthesize an Elasticsearch `_id` column.
 
-Current evidence is deterministic adapter/contract fixtures. Live server verification is still a release gate: run representative Elasticsearch 6.x–9.x, OpenSearch 1.x/2.x, and Solr 8/9 checks before claiming server compatibility. Electron UI checks are a separate gate.
+## Query workbench preview evidence
+
+The [phase one verification record](releases/2026-12-22-phase-one-query-workbench.md)
+covers real single-node Elasticsearch 6.2.4, 6.3.2, 6.6.1 and 8.6.1 on Windows,
+using newly created loopback clusters and synthetic indices. A separate Rust
+read-only probe was compared with Electron on 8.6.1. A restricted Basic
+account on a separate 8.6.1 node verified successful connection tests, a
+real 401, a forbidden resource returning 403 and a successful retry on an
+allowed resource. OpenSearch and Solr window checks used HTTP fixtures.
+Unit tests still cover additional versions.
+
+Elasticsearch 7.x and 9.x, OpenSearch 1.x/2.x and Solr 8/9 still require
+live tests. Authentication on other versions, TLS, pagination, transfer,
+cluster management and installation require separate release checks.

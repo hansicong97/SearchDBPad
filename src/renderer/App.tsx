@@ -7,8 +7,8 @@
  * form modal lives here so any child can open it through callbacks.
  */
 
-import { useCallback, useEffect, useState } from 'react'
-import { App as AntdApp, Layout, Space, Tag, Typography } from 'antd'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { App as AntdApp, Layout, Typography } from 'antd'
 import AppSidebar from './components/AppSidebar'
 import SettingsModal from './components/SettingsModal'
 import ConnectionForm, {
@@ -106,6 +106,7 @@ function App(): JSX.Element {
     if (folderError) message.error(folderError)
   }, [folderError, message])
 
+  const formTestSeq = useRef(0)
   const openCreate = (): void => {
     setEditing(null)
     setFormOpen(true)
@@ -117,6 +118,8 @@ function App(): JSX.Element {
   }
 
   const closeForm = (): void => {
+    formTestSeq.current++
+    setFormTesting(false)
     setFormOpen(false)
     setEditing(null)
     setFormTestError(null)
@@ -128,10 +131,17 @@ function App(): JSX.Element {
   ): Promise<void> => {
     setSubmitting(true)
     const ok = editing
-      ? await updateConnection(values)
+      ? await updateConnection({ ...values, id: editing.id })
       : await createConnection(values)
     setSubmitting(false)
     if (ok) {
+      if (editing && editing.id === activeId && (
+        editing.engineType !== values.engineType || editing.url !== values.url.trim().replace(/\/+$/, '') ||
+        editing.authType !== values.authType || editing.username !== values.username || values.password
+      )) {
+        setActive(null)
+        setActive(editing.id)
+      }
       message.success(editing ? '已更新连接' : '已保存连接')
       closeForm()
     }
@@ -139,10 +149,12 @@ function App(): JSX.Element {
 
   const handleTest = useCallback(
     async (values: ConnectionFormValues): Promise<void> => {
+      const seq = ++formTestSeq.current
       setFormTesting(true)
       setFormTestError(null)
       setFormTestResult(null)
-      const outcome = await testConnection(values)
+      const outcome = await testConnection({ ...values, id: editing?.id })
+      if (formTestSeq.current !== seq) return
       setFormTesting(false)
       if (outcome.ok) {
         setFormTestResult(outcome.result)
@@ -151,7 +163,7 @@ function App(): JSX.Element {
         setFormTestError(outcome.error)
       }
     },
-    [testConnection]
+    [testConnection, editing?.id]
   )
 
   const handleRowTest = useCallback(
@@ -160,10 +172,10 @@ function App(): JSX.Element {
       const outcome = await testConnection({
         id: conn.id,
         name: conn.name,
+        engineType: conn.engineType ?? 'elasticsearch',
         url: conn.url,
         authType: conn.authType,
-        username: conn.username,
-        password: conn.password
+        username: conn.username
       })
       setTestingId(null)
       if (outcome.ok) {
@@ -288,16 +300,12 @@ function App(): JSX.Element {
   )
 
   return (
-    <Layout style={{ height: '100%', overflow: 'hidden' }}>
-      <Layout style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+    <Layout className="app-shell">
+      <Layout className="app-main-layout">
         <Sider
-          width={260}
+          width={276}
           theme={isDark ? 'dark' : 'light'}
-          style={{
-            borderRight: '1px solid var(--ant-color-border-secondary)',
-            height: '100%',
-            overflow: 'hidden'
-          }}
+          className="app-sidebar-sider"
         >
           <AppSidebar
             data={connections}
@@ -317,41 +325,30 @@ function App(): JSX.Element {
             onMoveToFolder={handleMoveToFolder}
           />
         </Sider>
-        <Content
-          style={{
-            padding: 0,
-            display: 'flex',
-            overflow: 'hidden',
-            minWidth: 0,
-            minHeight: 0
-          }}
-        >
+        <Content className="app-content">
           <WorkspacePage />
         </Content>
       </Layout>
-      <Footer
-        style={{
-          textAlign: 'center',
-          padding: '8px 16px',
-          background: 'var(--ant-color-bg-layout)',
-          flex: '0 0 auto'
-        }}
-      >
-        <Space size="small">
-          <Text type="secondary">SearchDBPad</Text>
-          <Tag color="blue">Phase 10 · Packaging</Tag>
-          {lastTestResult && (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              最近测试：{lastTestResult.clusterName ?? '未知'} ·{' '}
-              {lastTestResult.version ?? '未知版本'} · {lastTestResult.health}
-            </Text>
-          )}
-        </Space>
+      <Footer className="app-statusbar" role="status" aria-live="polite">
+        <div className="app-statusbar__inner">
+          <div className="app-statusbar__brand">
+            <span className="status-dot status-dot--accent" aria-hidden="true" />
+            <Text className="app-statusbar__product">SearchDBPad</Text>
+          </div>
+          <Text className="app-statusbar__detail" type="secondary">
+            {lastTestResult
+              ? `最近测试 · ${lastTestResult.clusterName ?? '未知集群'} · ${lastTestResult.version ?? '未知版本'} · ${lastTestResult.health ?? 'unknown'}`
+              : activeId
+                ? '工作区已打开 · 可从左侧切换环境'
+                : '选择左侧连接以打开工作区'}
+          </Text>
+        </div>
       </Footer>
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       <ConnectionForm
+        key={formOpen ? editing?.id ?? 'new' : 'closed'}
         open={formOpen}
         initial={editing}
         folders={folders}

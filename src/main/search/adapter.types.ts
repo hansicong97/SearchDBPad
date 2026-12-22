@@ -52,6 +52,7 @@ import type {
 } from '../../shared/searchEngine'
 import type { SearchEngineManifest, SearchEngineCapabilities, SearchResourceInfo, SearchQueryInput, SearchQueryResult, SearchSchemaResult, CommitPolicy, SearchQueryLanguage } from '../../shared/searchEngine'
 import { SearchEngineError } from './errors'
+import { verifiedCapabilityProbe } from './serverVersionCache'
 
 /** Re-export the IPC result / data types that concrete adapters need
  *  to satisfy `SearchEngineAdapter`. Keeps adapter files from importing
@@ -458,8 +459,8 @@ const operationCapabilities: Record<keyof AdapterOperations, CapabilityName[]> =
   deleteIndex: ['indexManagement', 'indices'],
   closeIndex: ['indexManagement', 'openCloseIndex'],
   openIndex: ['indexManagement', 'openCloseIndex'],
-  updateIndexSettings: ['indexManagement', 'settings'],
-  updateIndexMapping: ['indexManagement', 'mappings'],
+  updateIndexSettings: ['indexManagement', 'settings', 'documentWrite'],
+  updateIndexMapping: ['indexManagement', 'schema', 'mappings', 'documentWrite'],
   refreshIndex: ['indexManagement', 'maintenance'],
   flushIndex: ['indexManagement', 'maintenance'],
   forceMergeIndex: ['indexManagement', 'maintenance'],
@@ -471,7 +472,7 @@ const operationCapabilities: Record<keyof AdapterOperations, CapabilityName[]> =
   getIndexTemplate: ['indexManagement', 'indexTemplates'],
   createIndexTemplate: ['indexManagement', 'indexTemplates'],
   deleteIndexTemplate: ['indexManagement', 'indexTemplates'],
-  importDocuments: ['bulkTransfer', 'importExport'],
+  importDocuments: ['bulkTransfer', 'importExport', 'documentWrite'],
   exportDocuments: ['bulkTransfer', 'importExport'],
   exportBatches: ['bulkTransfer', 'importExport'],
   listIndexShards: ['indexManagement', 'shardManagement'],
@@ -481,6 +482,14 @@ const operationCapabilities: Record<keyof AdapterOperations, CapabilityName[]> =
   getTask: ['tasks'],
   cancelTask: ['tasks']
 }
+
+const mutations = new Set<keyof AdapterOperations>([
+  'createDocument', 'updateDocument', 'deleteDocument', 'importDocuments',
+  'createIndex', 'deleteIndex', 'closeIndex', 'openIndex', 'updateIndexSettings', 'updateIndexMapping',
+  'refreshIndex', 'flushIndex', 'forceMergeIndex', 'clearIndexCache', 'addAlias', 'deleteAlias',
+  'createIndexTemplate', 'deleteIndexTemplate', 'relocateShard', 'cancelShardAllocation',
+  'executeTask', 'cancelTask'
+])
 
 function unsupported(adapter: SearchEngineAdapter, operation: keyof AdapterOperations): SearchEngineError {
   return new SearchEngineError({
@@ -503,7 +512,10 @@ async function assertOperationCapability(
   const capabilities = typeof adapter.getCapabilities === 'function'
     ? await adapter.getCapabilities(connection)
     : declaredCapabilities
-  if (!capabilities) return
+  if (!capabilities) {
+    if (typeof adapter.getCapabilities === 'function') throw unsupported(adapter, operation)
+    return
+  }
   const required = operationCapabilities[operation]
   // Task operation names are product-level capabilities too. A server may
   // expose task polling while disabling reindex or query mutation.
@@ -534,7 +546,13 @@ export function requireOperation<K extends keyof AdapterOperations>(adapter: Sea
   }
   return (async (...args: unknown[]) => {
     const connection = args[0] as SearchConnection
+    const mutation = mutations.has(operation)
+    const probe = mutation && verifiedCapabilityProbe(connection.id)
+    if (mutation && !probe) throw unsupported(adapter, operation)
     await assertOperationCapability(adapter, operation, connection, args[1])
+    // Even a static manifest or an older cached identity must not authorize
+    // mutations during or after an unsuccessful live capability refresh.
+    if (mutation && probe !== verifiedCapabilityProbe(connection.id)) throw unsupported(adapter, operation)
     return Reflect.apply(method, adapter, args)
   }) as AdapterOperations[K]
 }

@@ -1,62 +1,34 @@
 /**
- * Left sidebar (phase 3 + 15 UI update + V0.3.9 + V0.3.10).
+ * Connection catalog for the renderer shell.
  *
- * Shows the connection list grouped by user-defined folders. The implicit
- * "未分组" bucket is rendered first and holds any connection whose
- * `folderId` is null/undefined (including legacy phase 2 entries).
- *
- * V0.3.9 changes:
- *   - E-2: each connection row uses an explicit flex container so the
- *     "三点菜单" stays pinned to the right edge regardless of name
- *     length. The previous antd `Space` layout would let the menu
- *     wrap to a second line on very long names.
- *   - E-3: connection rows are draggable; folder rows + the
- *     "未分组" area are drop targets. A successful drop calls
- *     `onMoveToFolder(connId, folderId|null)`; the drag itself
- *     does NOT activate the connection. The row menu also exposes
- *     a "移动到目录" submenu so users who prefer clicking can do
- *     the same thing.
- *   - E-4: folders may nest via `parentId`. The sidebar walks the
- *     tree top-down, indenting each level; the folder menu adds a
- *     "新建子目录" item that opens the folder modal pre-bound to
- *     the parent.
- *
- * V0.3.10 F-1 changes:
- *   - The leading Badge no longer encodes the auth type. Basic auth
- *     used to render as the animated blue `processing` dot, which
- *     read like an "online" / "active" state and conflicted with
- *     the blue "当前工作台" tag. The badge is now a neutral
- *     visual anchor only (auth type is not shown in the list).
- *   - The `Badge` import is kept off the import list since we no
- *     longer use it.
+ * The catalog owns presentation only. Connection, folder, drag-and-drop, and
+ * menu actions continue to arrive through the typed callbacks from App.tsx.
  */
 
 import { useState } from 'react'
+import type { CSSProperties, DragEvent } from 'react'
 import {
   Button,
   Dropdown,
   Empty,
   Skeleton,
-  Space,
-  Tag,
   Tooltip,
   Typography
 } from 'antd'
 import type { MenuProps } from 'antd'
 import {
+  DatabaseOutlined,
   DeleteOutlined,
   EditOutlined,
   FileAddOutlined,
   FolderAddOutlined,
-  FolderOpenOutlined,
+  FolderOutlined,
+  InboxOutlined,
   MoreOutlined,
   PlayCircleOutlined,
   PlusOutlined
 } from '@ant-design/icons'
-import type {
-  ConnectionFolder,
-  SearchConnection
-} from '@shared/ipc'
+import type { ConnectionFolder, SearchConnection } from '@shared/ipc'
 
 const { Text } = Typography
 
@@ -72,31 +44,24 @@ interface Props {
   onDelete: (conn: SearchConnection) => void
   onTest: (conn: SearchConnection) => void
   onCreateFolder: () => void
-  /** V0.3.9 E-4: open the folder modal pre-bound to `parentId`. */
   onCreateSubfolder: (parent: ConnectionFolder) => void
   onEditFolder: (folder: ConnectionFolder) => void
   onDeleteFolder: (folder: ConnectionFolder) => void
-  /** V0.3.9 E-3: invoked when a connection is dragged into a
-   *  folder (or the implicit "未分组" bucket, in which case the
-   *  second argument is `null`). */
   onMoveToFolder: (conn: SearchConnection, folderId: string | null) => void
 }
 
 const UNGROUPED_TITLE = '未分组'
 
-/** V0.3.9 E-4: render the folder tree as a flat ordered list with
- *  a depth field, so the JSX below can stay a single map and the
- *  indentation only affects styling. Each row in the output is
- *  one of these groups. */
 interface Group {
-  /** `null` for the implicit "未分组" bucket; otherwise folder id. */
   folderId: string | null
   title: string
   depth: number
   connections: SearchConnection[]
-  /** Undefined for the implicit bucket (no rename/delete/create). */
   folder?: ConnectionFolder
 }
+
+const indentStyle = (indent: number): CSSProperties =>
+  ({ '--sdbp-indent': `${indent}px` }) as CSSProperties
 
 export default function AppSidebar({
   data,
@@ -114,159 +79,149 @@ export default function AppSidebar({
   onEditFolder,
   onDeleteFolder,
   onMoveToFolder
-}: Props): Props['data'] extends never ? never : JSX.Element {
-  // V0.3.9 E-3: dragged connection id lives in state so the drop
-  // handler on every folder can read it. We don't render any UI
-  // for the dragged row itself — antd's built-in browser drag
-  // image is good enough.
+}: Props): JSX.Element {
   const [draggedConnId, setDraggedConnId] = useState<string | null>(null)
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
 
-  // Build the folder tree in stable order: top-level first, then
-  // each folder's children, oldest first within a sibling set.
   const groups: Group[] = (() => {
     const byParent = new Map<string | null, ConnectionFolder[]>()
-    for (const f of folders) {
-      const key = (f.parentId ?? null) as string | null
-      const list = byParent.get(key) ?? []
-      list.push(f)
-      byParent.set(key, list)
+    for (const folder of folders) {
+      const parentId = (folder.parentId ?? null) as string | null
+      const siblings = byParent.get(parentId) ?? []
+      siblings.push(folder)
+      byParent.set(parentId, siblings)
     }
-    const sorted = (xs: ConnectionFolder[]) =>
-      [...xs].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 
     const connectionsByFolder = new Map<string | null, SearchConnection[]>()
-    for (const c of data) {
-      const key = (c.folderId ?? null) as string | null
-      const list = connectionsByFolder.get(key) ?? []
-      list.push(c)
-      connectionsByFolder.set(key, list)
+    for (const connection of data) {
+      const folderId = (connection.folderId ?? null) as string | null
+      const connections = connectionsByFolder.get(folderId) ?? []
+      connections.push(connection)
+      connectionsByFolder.set(folderId, connections)
     }
 
-    const out: Group[] = []
+    const sorted = (items: ConnectionFolder[]): ConnectionFolder[] =>
+      [...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+
+    const result: Group[] = []
     const walk = (parentId: string | null, depth: number): void => {
       if (parentId === null) {
-        out.push({
+        result.push({
           folderId: null,
           title: UNGROUPED_TITLE,
           depth: 0,
           connections: connectionsByFolder.get(null) ?? []
         })
       }
-      for (const f of sorted(byParent.get(parentId) ?? [])) {
-        out.push({
-          folderId: f.id,
-          title: f.name,
+
+      for (const folder of sorted(byParent.get(parentId) ?? [])) {
+        result.push({
+          folderId: folder.id,
+          title: folder.name,
           depth,
-          connections: connectionsByFolder.get(f.id) ?? [],
-          folder: f
+          connections: connectionsByFolder.get(folder.id) ?? [],
+          folder
         })
-        walk(f.id, depth + 1)
+        walk(folder.id, depth + 1)
       }
     }
+
     walk(null, 0)
-    return out
+    return result
   })()
 
-  const hasAnyConnection = data.length > 0
-
-  // V0.3.9 E-3: handlers reused by every folder row and the
-  // "未分组" row. They read `draggedConnId` from state, look up
-  // the connection, and forward to `onMoveToFolder`.
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>): void => {
-    // Without preventDefault the browser won't fire `drop`. We also
-    // flip the cursor to "grab" so the user sees the affordance.
-    e.preventDefault()
-    e.dataTransfer.dropEffect = 'move'
+  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
   }
-  const handleDragLeave = (
-    _e: React.DragEvent<HTMLDivElement>,
-    targetId: string | null
-  ): void => {
+
+  const handleDragLeave = (targetId: string | null): void => {
     if (dropTargetId === targetId) setDropTargetId(null)
   }
+
   const handleDrop = (
-    e: React.DragEvent<HTMLDivElement>,
+    event: DragEvent<HTMLDivElement>,
     targetId: string | null
   ): void => {
-    e.preventDefault()
+    event.preventDefault()
     setDropTargetId(null)
-    const connId = e.dataTransfer.getData('application/x-sdbp-conn')
+    const connectionId = event.dataTransfer.getData('application/x-sdbp-conn')
     setDraggedConnId(null)
-    if (!connId) return
-    const conn = data.find((c) => c.id === connId)
-    if (!conn) return
-    // No-op when the connection already lives in this folder.
-    const currentFolderId = (conn.folderId ?? null) as string | null
-    if (currentFolderId === targetId) return
-    onMoveToFolder(conn, targetId)
+    if (!connectionId) return
+
+    const connection = data.find((item) => item.id === connectionId)
+    if (!connection) return
+
+    const currentFolderId = (connection.folderId ?? null) as string | null
+    if (currentFolderId !== targetId) onMoveToFolder(connection, targetId)
   }
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        minHeight: 0,
-        padding: 12
-      }}
-    >
-      <Space
-        style={{ marginBottom: 12 }}
-        size="small"
-        align="center"
-        wrap={false}
-      >
-        <Text strong>连接</Text>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          共 {data.length}
-        </Text>
-        <div style={{ flex: 1 }} />
+    <aside className="app-sidebar" aria-label="连接目录">
+      <header className="sidebar-brand">
+        <div className="sidebar-brand__mark" aria-hidden="true">
+          <DatabaseOutlined />
+        </div>
+        <div className="sidebar-brand__copy">
+          <Text className="sidebar-brand__name">SearchDBPad</Text>
+          <Text className="sidebar-brand__tagline">Search engine workbench</Text>
+        </div>
+      </header>
+
+      <div className="sidebar-heading">
+        <div className="sidebar-heading__copy">
+          <h2 className="sidebar-heading__title">连接</h2>
+          <span className="sidebar-heading__count">{data.length}</span>
+        </div>
         <Tooltip title="新建目录">
           <Button
             type="text"
             size="small"
+            className="sidebar-icon-button"
             icon={<FolderAddOutlined />}
             onClick={onCreateFolder}
             aria-label="新建目录"
           />
         </Tooltip>
-      </Space>
+      </div>
 
       <Button
         type="primary"
         icon={<PlusOutlined />}
+        className="sidebar-create-button"
         onClick={onCreate}
         block
-        style={{ marginBottom: 12 }}
       >
         新建连接
       </Button>
 
-      <div
-        style={{
-          flex: '1 1 auto',
-          minHeight: 0,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          marginRight: -8,
-          paddingRight: 8
-        }}
-      >
+      <div className="sidebar-scroll" role="region" aria-label="保存的连接">
         {loading && data.length === 0 ? (
-          <Skeleton active paragraph={{ rows: 4 }} />
-        ) : !hasAnyConnection ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                还没有保存任何连接
-              </Text>
-            }
+          <Skeleton
+            className="sidebar-skeleton"
+            active
+            title={false}
+            paragraph={{ rows: 5 }}
           />
+        ) : data.length === 0 ? (
+          <Empty
+            className="sidebar-empty"
+            image={<DatabaseOutlined aria-hidden="true" />}
+            description={
+              <div className="sidebar-empty__copy">
+                <Text strong>还没有保存的连接</Text>
+                <Text type="secondary">
+                  添加一个搜索引擎环境，开始浏览索引。
+                </Text>
+              </div>
+            }
+          >
+            <Button type="link" onClick={onCreate}>
+              添加第一个连接
+            </Button>
+          </Empty>
         ) : (
-          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+          <div className="sidebar-groups">
             {groups.map((group) => (
               <ConnectionGroup
                 key={group.folderId ?? '__ungrouped__'}
@@ -284,26 +239,31 @@ export default function AppSidebar({
                 onDeleteFolder={onDeleteFolder}
                 onCreateSubfolder={onCreateSubfolder}
                 onMoveToFolder={onMoveToFolder}
-                onDragStart={(connId) => setDraggedConnId(connId)}
+                onDragStart={setDraggedConnId}
                 onDragEnd={() => {
                   setDraggedConnId(null)
                   setDropTargetId(null)
                 }}
-                onDragOver={(e) => {
-                  handleDragOver(e)
+                onDragOver={(event) => {
+                  handleDragOver(event)
                   if (dropTargetId !== group.folderId) {
                     setDropTargetId(group.folderId)
                   }
                 }}
-                onDragLeave={(e) => handleDragLeave(e, group.folderId)}
-                onDrop={(e) => handleDrop(e, group.folderId)}
+                onDragLeave={() => handleDragLeave(group.folderId)}
+                onDrop={(event) => handleDrop(event, group.folderId)}
               />
             ))}
-          </Space>
+          </div>
         )}
       </div>
-    </div>
-  ) as JSX.Element
+
+      <footer className="sidebar-footer">
+        <span className="status-dot status-dot--muted" aria-hidden="true" />
+        <Text type="secondary">拖动连接可重新分组</Text>
+      </footer>
+    </aside>
+  )
 }
 
 interface GroupProps {
@@ -323,9 +283,9 @@ interface GroupProps {
   onMoveToFolder: (conn: SearchConnection, folderId: string | null) => void
   onDragStart: (connId: string) => void
   onDragEnd: () => void
-  onDragOver: (e: React.DragEvent<HTMLDivElement>) => void
-  onDragLeave: (e: React.DragEvent<HTMLDivElement>) => void
-  onDrop: (e: React.DragEvent<HTMLDivElement>) => void
+  onDragOver: (event: DragEvent<HTMLDivElement>) => void
+  onDragLeave: (event: DragEvent<HTMLDivElement>) => void
+  onDrop: (event: DragEvent<HTMLDivElement>) => void
 }
 
 function ConnectionGroup({
@@ -349,53 +309,35 @@ function ConnectionGroup({
   onDragLeave,
   onDrop
 }: GroupProps): JSX.Element {
-  // Indent nested groups so the hierarchy is visible at a glance.
-  // The ungrouped bucket stays flush-left.
-  const indent = group.depth * 12
+  const indent = group.depth * 14
 
   return (
-    <div>
+    <section
+      className="sidebar-group"
+      aria-label={`${group.title}，${group.connections.length} 个连接`}
+    >
       <div
-        // V0.3.9 E-3: every group header is a drop target.
+        className={`sidebar-group__header${isDropTarget ? ' is-drop-target' : ''}`}
+        style={indentStyle(indent)}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          padding: '4px 4px 4px 6px',
-          paddingLeft: 6 + indent,
-          fontSize: 12,
-          color: 'var(--ant-color-text-secondary)',
-          borderRadius: 4,
-          background: isDropTarget
-            ? 'var(--ant-color-primary-bg)'
-            : 'transparent',
-          transition: 'background 0.12s'
-        }}
+        role="group"
       >
-        {group.depth > 0 && (
-          <FolderOpenOutlined
-            style={{ fontSize: 12, marginRight: 4, opacity: 0.6 }}
-          />
-        )}
-        <Text
-          type="secondary"
-          style={{ fontSize: 12, fontWeight: 500 }}
-          ellipsis
-        >
+        <span className="sidebar-group__icon" aria-hidden="true">
+          {group.folder ? <FolderOutlined /> : <InboxOutlined />}
+        </span>
+        <span className="sidebar-group__title" title={group.title}>
           {group.title}
-        </Text>
-        <Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
-          {group.connections.length}
-        </Text>
-        <div style={{ flex: 1 }} />
+        </span>
+        <span className="sidebar-group__count">{group.connections.length}</span>
+        <span className="sidebar-group__spacer" />
         {group.folder && (
           <Dropdown
             menu={{
               items: buildFolderMenuItems({
-                folder: group.folder,
-                onCreateSubfolder: () => onCreateSubfolder(group.folder as ConnectionFolder),
+                onCreateSubfolder: () =>
+                  onCreateSubfolder(group.folder as ConnectionFolder),
                 onEdit: () => onEditFolder(group.folder as ConnectionFolder),
                 onDelete: () => onDeleteFolder(group.folder as ConnectionFolder)
               })
@@ -406,34 +348,28 @@ function ConnectionGroup({
             <Button
               type="text"
               size="small"
+              className="sidebar-icon-button sidebar-group__menu"
               icon={<MoreOutlined />}
-              onClick={(e) => e.stopPropagation()}
-              aria-label="目录操作"
+              onClick={(event) => event.stopPropagation()}
+              aria-label={`${group.title}目录操作`}
             />
           </Dropdown>
         )}
       </div>
 
       {group.connections.length === 0 ? (
-        <div
-          style={{
-            padding: '6px 10px',
-            paddingLeft: 10 + indent,
-            fontSize: 12,
-            color: 'var(--ant-color-text-tertiary, var(--ant-color-text-secondary))'
-          }}
-        >
-          暂无连接
+        <div className="sidebar-group__empty" style={indentStyle(indent)}>
+          目录为空
         </div>
       ) : (
-        <Space direction="vertical" size={4} style={{ width: '100%' }}>
-          {group.connections.map((conn) => (
+        <div className="sidebar-group__connections">
+          {group.connections.map((connection) => (
             <ConnectionRow
-              key={conn.id}
-              conn={conn}
-              active={conn.id === activeId}
-              testing={testingId === conn.id}
-              isDragging={conn.id === draggedConnId}
+              key={connection.id}
+              conn={connection}
+              active={connection.id === activeId}
+              testing={testingId === connection.id}
+              isDragging={connection.id === draggedConnId}
               indent={indent}
               folders={folders}
               currentFolderId={(group.folderId ?? null) as string | null}
@@ -446,9 +382,9 @@ function ConnectionGroup({
               onDragEnd={onDragEnd}
             />
           ))}
-        </Space>
+        </div>
       )}
-    </div>
+    </section>
   )
 }
 
@@ -485,131 +421,77 @@ function ConnectionRow({
   onDragStart,
   onDragEnd
 }: RowProps): JSX.Element {
+  const rowClassName = [
+    'connection-row',
+    active ? 'is-active' : '',
+    isDragging ? 'is-dragging' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
     <div
-      // V0.3.9 E-3: HTML5 drag source. Setting the dataTransfer
-      // payload lets the drop target identify which connection
-      // was being dragged. We intentionally use a custom
-      // mime type so unrelated drag events (e.g. text
-      // selection) don't accidentally trigger a move.
+      className={rowClassName}
+      style={indentStyle(indent)}
       draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData('application/x-sdbp-conn', conn.id)
-        e.dataTransfer.effectAllowed = 'move'
+      onDragStart={(event) => {
+        event.dataTransfer.setData('application/x-sdbp-conn', conn.id)
+        event.dataTransfer.effectAllowed = 'move'
         onDragStart(conn.id)
       }}
       onDragEnd={onDragEnd}
-      // V0.3.9 E-3: still allow click-to-activate, but skip
-      // it while a drag is in progress. The drag end fires
-      // before the next click in every browser we've seen, so
-      // the active state stays correct.
-      onClick={() => {
-        if (isDragging) return
-        onActivate(conn)
-      }}
-      style={{
-        cursor: 'pointer',
-        padding: '8px 10px',
-        paddingLeft: 10 + indent,
-        borderRadius: 6,
-        border: active
-          ? '1px solid var(--ant-color-primary)'
-          : '1px solid transparent',
-        background: active ? 'var(--ant-color-primary-bg)' : 'transparent',
-        opacity: isDragging ? 0.4 : 1,
-        transition: 'background 0.15s, opacity 0.15s'
-      }}
     >
-      {/*
-        V0.3.9 E-2: explicit flex container so the "三点菜单"
-        button stays pinned to the right edge regardless of name
-        length. The middle column uses `min-width: 0` so the
-        long-name ellipsis actually clips instead of pushing the
-        menu off-screen.
-      */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: 8,
-          width: '100%'
+      <button
+        type="button"
+        className="connection-row__main"
+        onClick={() => {
+          if (!isDragging) onActivate(conn)
         }}
+        aria-current={active ? 'page' : undefined}
+        aria-label={`打开连接 ${conn.name}`}
       >
-        {/* V0.3.10 F-1: the leading badge that previously encoded
-            the auth type is removed. Basic auth used to render as
-            a blue animated dot which read like "online" / "active"
-            and conflicted with the blue "当前工作台" tag. The
-            connection name + URL + "当前工作台" tag below are
-            enough to identify the row. */}
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <Tooltip title={conn.name} placement="topLeft">
-            <Text
-              strong
-              style={{
-                display: 'block',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis'
-              }}
-            >
-              {conn.name}
-            </Text>
-          </Tooltip>
-          <Tooltip title={conn.url} placement="topLeft">
-            <Text
-              type="secondary"
-              style={{
-                fontSize: 12,
-                display: 'block',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis'
-              }}
-            >
-              {conn.url}
-            </Text>
-          </Tooltip>
-        </div>
-        <Dropdown
-          menu={{
-            items: buildRowMenuItems({
-              testing,
-              conn,
-              currentFolderId,
-              folders,
-              onTest: () => onTest(conn),
-              onEdit: () => onEdit(conn),
-              onDelete: () => onDelete(conn),
-              onMove: (folderId) => onMoveToFolder(conn, folderId)
-            })
-          }}
-          trigger={['click']}
-          placement="bottomRight"
-        >
-          <Button
-            type="text"
-            size="small"
-            icon={<MoreOutlined />}
-            onClick={(e) => e.stopPropagation()}
-            aria-label="更多操作"
-          />
-        </Dropdown>
-      </div>
-      {active && (
-        <Tag
-          color="blue"
-          style={{ marginTop: 6, marginLeft: 18, fontSize: 12 }}
-        >
-          当前工作台
-        </Tag>
-      )}
+        <span className="connection-row__indicator" aria-hidden="true" />
+        <span className="connection-row__copy">
+          <span className="connection-row__name" title={conn.name}>
+            {conn.name}
+          </span>
+          <span className="connection-row__url" title={conn.url} translate="no">
+            {conn.url}
+          </span>
+          {active && <span className="connection-row__active">当前工作台</span>}
+        </span>
+      </button>
+
+      <Dropdown
+        menu={{
+          items: buildRowMenuItems({
+            testing,
+            currentFolderId,
+            folders,
+            onTest: () => onTest(conn),
+            onEdit: () => onEdit(conn),
+            onDelete: () => onDelete(conn),
+            onMove: (folderId) => onMoveToFolder(conn, folderId)
+          })
+        }}
+        trigger={['click']}
+        placement="bottomRight"
+      >
+        <Button
+          type="text"
+          size="small"
+          className="connection-row__menu sidebar-icon-button"
+          icon={<MoreOutlined />}
+          onClick={(event) => event.stopPropagation()}
+          aria-label={`${conn.name}更多操作`}
+        />
+      </Dropdown>
     </div>
   )
 }
 
 function buildRowMenuItems(handlers: {
   testing: boolean
-  conn: SearchConnection
   currentFolderId: string | null
   folders: ConnectionFolder[]
   onTest: () => void
@@ -619,7 +501,6 @@ function buildRowMenuItems(handlers: {
 }): NonNullable<MenuProps['items']> {
   const {
     testing,
-    conn,
     currentFolderId,
     folders,
     onTest,
@@ -628,10 +509,6 @@ function buildRowMenuItems(handlers: {
     onMove
   } = handlers
 
-  // V0.3.9 E-3: "移动到目录" submenu. We list every folder
-  // (with indentation prefix so the hierarchy is visible) plus
-  // an explicit "未分组" item. The current folder is rendered
-  // disabled so the menu stays honest.
   const folderItems: NonNullable<MenuProps['items']> = [
     {
       key: '__ungrouped__',
@@ -642,15 +519,13 @@ function buildRowMenuItems(handlers: {
         onMove(null)
       }
     },
-    ...folders.map<NonNullable<MenuProps['items']>[number]>((f) => ({
-      key: f.id,
-      // V0.3.9 E-4: render the folder tree with indentation in
-      // the menu labels so the user can see hierarchy at a glance.
-      label: indentLabel(f, folders),
-      disabled: currentFolderId === f.id,
+    ...folders.map<NonNullable<MenuProps['items']>[number]>((folder) => ({
+      key: folder.id,
+      label: indentLabel(folder, folders),
+      disabled: currentFolderId === folder.id,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation()
-        onMove(f.id)
+        onMove(folder.id)
       }
     }))
   ]
@@ -662,7 +537,7 @@ function buildRowMenuItems(handlers: {
       icon: <PlayCircleOutlined />,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation()
-        handlers.onTest()
+        onTest()
       }
     },
     {
@@ -671,14 +546,13 @@ function buildRowMenuItems(handlers: {
       icon: <EditOutlined />,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation()
-        handlers.onEdit()
+        onEdit()
       }
     },
     {
       key: 'move',
       label: '移动到目录',
       icon: <FileAddOutlined />,
-      // E-3: submenu is rendered as nested children of this item.
       children: folderItems
     },
     { type: 'divider' },
@@ -689,22 +563,19 @@ function buildRowMenuItems(handlers: {
       danger: true,
       onClick: ({ domEvent }) => {
         domEvent.stopPropagation()
-        handlers.onDelete()
+        onDelete()
       }
     }
   ]
 }
 
 function buildFolderMenuItems(handlers: {
-  folder: ConnectionFolder
   onCreateSubfolder: () => void
   onEdit: () => void
   onDelete: () => void
 }): NonNullable<MenuProps['items']> {
   return [
     {
-      // V0.3.9 E-4: create a child folder directly under this one.
-      // The parent folder id is propagated through the modal.
       key: 'createSubfolder',
       label: '新建子目录',
       icon: <FileAddOutlined />,
@@ -736,23 +607,19 @@ function buildFolderMenuItems(handlers: {
   ]
 }
 
-/** Walk up `parentId` chain to compute the depth of `folder` so the
- *  menu label can prefix it with the right amount of `— ` gutter. */
-function indentLabel(
-  folder: ConnectionFolder,
-  all: ConnectionFolder[]
-): string {
+function indentLabel(folder: ConnectionFolder, all: ConnectionFolder[]): string {
   let depth = 0
   let cursor: string | null | undefined = folder.parentId
   const seen = new Set<string>()
+
   while (cursor) {
     if (seen.has(cursor)) break
     seen.add(cursor)
-    const parent = all.find((f) => f.id === cursor)
+    const parent = all.find((item) => item.id === cursor)
     if (!parent) break
     depth += 1
     cursor = parent.parentId
   }
-  const prefix = depth === 0 ? '' : '— '.repeat(depth)
-  return `${prefix}${folder.name}`
+
+  return `${depth === 0 ? '' : '— '.repeat(depth)}${folder.name}`
 }

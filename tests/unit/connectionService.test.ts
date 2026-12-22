@@ -71,6 +71,25 @@ describe('generic connection service', () => {
     expect(result.data).not.toHaveProperty('password')
   })
 
+  it('only reuses the saved secret for the original endpoint, engine and username', async () => {
+    const saved: SearchConnection = {
+      id: 'local', name: 'existing', engineType: 'solr', url: 'http://localhost:8983/solr',
+      authType: 'basic', username: 'admin', password: 'stored', createdAt: '', updatedAt: ''
+    }
+    state.connections = [saved]
+    const initial = { ...saved, password: '', url: saved.url + '/' }
+    expect((await testConnection(initial)).success).toBe(true)
+    expect(state.adapter.testConnection.mock.calls[0][0]).toMatchObject({ password: 'stored', engineType: 'solr' })
+    expect(state.adapter.testConnection.mock.calls[0][0].id).not.toBe(saved.id)
+    for (const mismatch of [{ url: 'https://other.invalid/solr' }, { username: 'other' }, { engineType: 'opensearch' as const }]) {
+      const candidate = { ...initial, ...mismatch }
+      expect((await testConnection(candidate)).success).toBe(false)
+      expect(updateConnection(candidate).success).toBe(false)
+    }
+    expect(state.adapter.testConnection).toHaveBeenCalledTimes(1)
+    expect(state.connections).toEqual([saved])
+  })
+
   it('selects the persisted engine when testing a legacy-shaped input', async () => {
     state.connections = [{
       id: 'c2', name: 'os', engineType: 'opensearch', url: 'http://localhost:9200', authType: 'none',

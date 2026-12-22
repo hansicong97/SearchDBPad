@@ -79,11 +79,53 @@ import {
   type ShardCancelRequest,
   type ShardListResult,
   type ShardRelocateRequest,
-  type ShardRerouteResult
+  type ShardRerouteResult,
+  type QueryDraftContext,
+  type QueryDraftBatch,
+  type QueryDraftSaveResult,
+  type QueryWorkbenchSnapshot,
+  type QueryPreferences,
+  type QueryConfigureRequest,
+  type QueryCleanupRequest,
+  type QueryCleanupSnapshot,
+  type QueryHistoryDeleteRequest,
+  type QueryHistoryEntry,
+  type QueryHistoryListRequest,
+  type QueryHistoryClearRequest,
+  type QueryHistoryClearResult
 } from '../shared/ipc'
 import type { SearchEngineServerInfo, SearchEngineManifest, SearchQueryResult, SearchSchemaResult } from '../shared/searchEngine'
 import type { SearchResourceListResult, SearchEngineCapabilitiesResult, ResourceRequest, SearchQueryRequest, RequestCancelRequest, EngineTaskRequest, EngineTaskRef, EngineTaskResult } from '../shared/ipc'
 import type { DslFavorite, DslFavoriteInput } from '../shared/ipc'
+
+function invalidPreloadRequest<T>(operation: string, message: string): Promise<ApiResponse<T>> {
+  return Promise.resolve({
+    success: false,
+    error: { code: 'invalid_request', operation, message }
+  })
+}
+
+function isSafeOptionalString(value: unknown, max = 512): value is string | undefined {
+  return value === undefined || (
+    typeof value === 'string' &&
+    value.length <= max &&
+    !/[\x00-\x1f\x7f]/.test(value)
+  )
+}
+
+function isQueryLanguage(value: unknown): value is 'elasticsearch-dsl' | 'solr' {
+  return value === 'elasticsearch-dsl' || value === 'solr'
+}
+
+function validContext(request: QueryDraftContext | QueryHistoryListRequest): boolean {
+  return !!request && !!request.connectionId && !!request.resourceName &&
+    isSafeOptionalString(request.connectionId, 256) && isSafeOptionalString(request.resourceName) &&
+    isQueryLanguage(request.queryLanguage)
+}
+
+function validHistory(request: QueryHistoryListRequest): boolean {
+  return validContext(request) && (request.source === 'dsl' || request.source === 'simple')
+}
 
 const api = {
   getAppInfo: (): Promise<AppVersionResult> =>
@@ -510,6 +552,43 @@ const api = {
         IpcChannels.DslFavoriteDelete,
         id
       ) as Promise<ApiResponse<{ id: string }>>
+  },
+
+  /* Query workbench persistence (A1). Runtime checks here prevent malformed
+   * renderer values from crossing the bridge. The main service repeats the
+   * checks because preload is not a trust boundary. */
+  queryWorkbench: {
+    load: (request: QueryDraftContext): Promise<ApiResponse<QueryWorkbenchSnapshot>> => {
+      if (!validContext(request)) return invalidPreloadRequest('query-workbench:load', '工作区参数无效')
+      return ipcRenderer.invoke(IpcChannels.QueryWorkbenchLoad, request)
+    },
+    save: (request: QueryDraftBatch): Promise<ApiResponse<QueryDraftSaveResult>> => {
+      if (!validContext(request) || !Array.isArray(request.editors)) return invalidPreloadRequest('query-workbench:save', '草稿参数无效')
+      return ipcRenderer.invoke(IpcChannels.QueryWorkbenchSave, request)
+    },
+    previewCleanup: (request: QueryCleanupRequest): Promise<ApiResponse<QueryCleanupSnapshot>> => {
+      if (!request?.connectionId || !isSafeOptionalString(request.connectionId, 256)) return invalidPreloadRequest('query-workbench:preview-cleanup', '连接参数无效')
+      return ipcRenderer.invoke(IpcChannels.QueryWorkbenchPreviewCleanup, request)
+    },
+    configure: (request: QueryConfigureRequest): Promise<ApiResponse<QueryPreferences>> => {
+      if (!request?.connectionId || !isSafeOptionalString(request.connectionId, 256)) return invalidPreloadRequest('query-workbench:configure', '连接参数无效')
+      return ipcRenderer.invoke(IpcChannels.QueryWorkbenchConfigure, request)
+    }
+  },
+
+  queryHistory: {
+    list: (request: QueryHistoryListRequest): Promise<ApiResponse<QueryHistoryEntry[]>> => {
+      if (!validHistory(request)) return invalidPreloadRequest('query-history:list', '历史筛选条件无效')
+      return ipcRenderer.invoke(IpcChannels.QueryHistoryList, request)
+    },
+    delete: (request: QueryHistoryDeleteRequest): Promise<ApiResponse<{ id: string }>> => {
+      if (!validHistory(request) || !request.id || !isSafeOptionalString(request.id, 200)) return invalidPreloadRequest('query-history:delete', '历史 ID 无效')
+      return ipcRenderer.invoke(IpcChannels.QueryHistoryDelete, request)
+    },
+    clear: (request: QueryHistoryClearRequest): Promise<ApiResponse<QueryHistoryClearResult>> => {
+      if (!validHistory(request) || !Array.isArray(request.ids) || !request.ids.length) return invalidPreloadRequest('query-history:clear', '历史筛选条件无效')
+      return ipcRenderer.invoke(IpcChannels.QueryHistoryClear, request)
+    }
   }
 }
 

@@ -5,6 +5,7 @@ describe('public search error mapping', () => {
   it.each([
     [400, 'invalid_request'],
     [401, 'auth_failed'],
+    [403, 'auth_failed'],
     [404, 'resource_not_found'],
     [409, 'conflict'],
     [413, 'payload_too_large'],
@@ -21,6 +22,15 @@ describe('public search error mapping', () => {
 
     expect(result).toMatchObject({ code, operation: 'document:search' })
     expect(JSON.stringify(result)).not.toMatch(/secret|Authorization|Bearer|example\.test|response body/)
+  })
+
+  it('keeps the authentication code stable but explains resource permissions on a 403', () => {
+    const error = (status: number) => toPublicSearchError(new SearchEngineError({
+      engineType: 'elasticsearch', code: 'auth_failed', message: 'not for the user', status
+    }), 'resources.query')
+    expect(error(401).message).toContain('用户名和密码')
+    expect(error(403)).toEqual({ code: 'auth_failed', operation: 'resources.query',
+      message: '当前账号无权执行此操作，请检查资源权限' })
   })
 
   it('preserves cancellation without exposing the underlying message', () => {

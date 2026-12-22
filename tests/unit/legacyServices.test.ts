@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginCapabilityProbe } from '../../src/main/search/serverVersionCache'
 
 const mocks = vi.hoisted(() => ({
   resolveAdapterByConnectionId: vi.fn()
@@ -23,6 +24,8 @@ const connection = {
 }
 
 describe('legacy IPC services on generic adapters', () => {
+  beforeEach(() => { beginCapabilityProbe(connection.id).confirm() })
+
   it('does not bypass disabled catalog capability through the legacy list method', async () => {
     const adapter = {
       type: 'elasticsearch',

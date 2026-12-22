@@ -174,6 +174,47 @@ describe('workspace resource/query race guards', () => {
     expect(useWorkspaceStore.getState().activeConnectionId).toBe('conn-b')
   })
 
+  it.each([{ connectionId: 'conn-b' }, { engineType: 'solr' }])('rejects a capability result with a different identity %j', async mismatch => {
+    ;(globalThis as any).window = {
+      searchApi: { searchEngine: { capabilities: vi.fn(async () => ({
+        success: true, data: { connectionId: 'conn-a', engineType: 'elasticsearch', capabilities: capabilities(), ...mismatch }
+      })) } }
+    }
+    await useWorkspaceStore.getState().fetchCapabilities('conn-a')
+    expect(useWorkspaceStore.getState().capabilities).toBeNull()
+    expect(useWorkspaceStore.getState().capabilitiesError).toBeTruthy()
+  })
+
+  it('waits for Solr capabilities when opening a resource and avoids unrelated index operations', async () => {
+    const probe = deferred<any>()
+    const denied = vi.fn()
+    const mapping = vi.fn(async () => ({ success: true, data: { mapping: {} } }))
+    const query = vi.fn(async request => ({ success: true, data: {
+      ...request, took: 1, total: 0, totalRelation: 'eq', hits: []
+    } }))
+    useConnectionStore.setState({ connections: [{ id: 'conn-a', engineType: 'solr' } as any] })
+    ;(globalThis as any).window = { searchApi: {
+      searchEngine: { capabilities: () => probe.promise, query },
+      indices: { mapping, settings: denied }, cluster: { info: denied, health: denied },
+      aliases: { list: denied }, indexTemplates: { list: denied }
+    } }
+    const store = useWorkspaceStore.getState()
+    const loading = store.fetchCapabilities('conn-a')
+    store.selectIndex('solr-books')
+    expect(mapping).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+    probe.resolve({ success: true, data: {
+      connectionId: 'conn-a', engineType: 'solr', capabilities: capabilities({
+        indexManagement: false, indices: false, settings: false, aliases: false, indexTemplates: false
+      })
+    } })
+    await loading
+    expect(mapping).toHaveBeenCalledWith({ connectionId: 'conn-a', index: 'solr-books' })
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0][0]).toMatchObject({ resourceName: 'solr-books', queryLanguage: 'solr' })
+    expect(denied).not.toHaveBeenCalled()
+  })
+
   it('clears capabilities when the current connection capability probe fails', async () => {
     useWorkspaceStore.setState({ capabilities: capabilities() })
     ;(globalThis as any).window = {
@@ -225,6 +266,62 @@ describe('workspace resource/query race guards', () => {
     await Promise.all([firstRun, secondRun])
     expect(useWorkspaceStore.getState().documentError).toBeNull()
     expect(useWorkspaceStore.getState().documentLoading).toBe(false)
+  })
+
+  it('restores ordered tabs and an independent destination without executing a request', async () => {
+    const query = vi.fn()
+    ;(globalThis as any).window = { searchApi: { searchEngine: { query } } }
+    const store = useWorkspaceStore.getState()
+    const dsl = '{\n\t"query": {"term":{"code":9007199254740993}}}'
+    const items = [
+      { id: 'tab1', title: 'first', targetName: '', dsl: '{}', active: false },
+      { id: 'tab2', title: 'second', targetName: 'catalog', dsl, active: true }
+    ]
+    store.restoreDslTabsFromDrafts(items)
+    store.restoreDslTabsFromDrafts(items)
+    expect(useWorkspaceStore.getState().dslTabs.map(t => t.indexName)).toEqual(['', 'catalog'])
+    expect(useWorkspaceStore.getState().activeDslTabId).toBe('tab2')
+    expect(query).not.toHaveBeenCalled()
+    expect((await store.runDslTabQuery('tab1'))?.success).toBe(false)
+    expect((await store.runDslTabQuery('tab2'))?.success).toBe(false)
+    expect(useWorkspaceStore.getState().dslTabs[1]).toMatchObject({ dsl, error: expect.stringContaining('精度') })
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it('keeps a closed tab closed after a late response and cancels only that request', async () => {
+    const pending = deferred<any>()
+    const cancel = vi.fn(async () => ({ success: true, data: { cancelled: true } }))
+    const query = vi.fn(() => pending.promise)
+    ;(globalThis as any).window = { searchApi: { searchEngine: { query, cancel } } }
+    const store = useWorkspaceStore.getState()
+    const retained = store.addDslTab()
+    const id = store.addDslTab({ indexName: 'other', dsl: '{\n\t"size": 0\n}' })
+    const run = store.runDslTabQuery(id)
+    const request = query.mock.calls[0][0]
+    expect(request.history).toMatchObject({ source: 'dsl', dsl: '{\n\t"size": 0\n}' })
+    store.closeDslTab(id)
+    expect(cancel).toHaveBeenCalledWith({ connectionId: 'conn-a', resourceName: 'other', requestSeq: request.requestSeq })
+    pending.resolve({ success: true, data: { ...request, took: 1, total: 0, totalRelation: 'eq', hits: [] } })
+    expect(await run).toBeNull()
+    expect(useWorkspaceStore.getState().dslTabs.map(t => t.id)).toEqual([retained])
+    expect(useWorkspaceStore.getState().activeDslTabId).toBe(retained)
+  })
+
+  it('stops a simple query and drops a delayed success without restoring stale data', async () => {
+    const pending = deferred<any>()
+    const cancel = vi.fn(async () => ({ success: true, data: { cancelled: true } }))
+    const query = vi.fn(() => pending.promise)
+    ;(globalThis as any).window = { searchApi: { searchEngine: { query, cancel } } }
+    const form = { field: 'sku', operator: 'term', value: '000777' }
+    const store = useWorkspaceStore.getState()
+    const run = store.runSimpleQuery('conn-a', 'books', { query: { term: { sku: '000777' } } }, 'elasticsearch-dsl', form)
+    const request = query.mock.calls[0][0]
+    expect(request.history).toEqual({ source: 'simple', record: true, form })
+    store.stopSimpleQuery()
+    expect(cancel).toHaveBeenCalledWith({ connectionId: 'conn-a', resourceName: 'books', requestSeq: request.requestSeq })
+    pending.resolve({ success: true, data: { ...request, took: 1, total: 0, totalRelation: 'eq', hits: [] } })
+    expect(await run).toBeNull()
+    expect(useWorkspaceStore.getState()).toMatchObject({ simpleResults: null, simpleLoading: false, simpleError: null })
   })
 
   it('cancels a tab query when its target changes and drops its result', async () => {

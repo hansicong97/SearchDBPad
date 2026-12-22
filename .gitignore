@@ -11,3 +11,4 @@ build/*
 .claude
 .codex
 .cursor
+.orca

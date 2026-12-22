@@ -8,7 +8,7 @@
  * switch between them without losing context.
  *
  *   - the tab bar lives above the editor; each tab shows a
- *     title (double-click to rename) and a close button
+ *     title (pencil to rename) and a close button
  *   - a 「+ 新建查询」 button at the end of the bar creates
  *     a fresh tab and switches to it
  *   - the active tab's body is a Monaco JSON editor for the
@@ -16,16 +16,14 @@
  *   - the result area (took / total / hits / raw response)
  *     is also scoped to the active tab
  *
- * The list of tabs is reset whenever the user switches
- * connections or indices — the store wipes the list in those
- * flows, so this component just creates a default tab the first
- * time it renders for a freshly selected index.
+ * Editor groups restore by connection and owning resource. Each tab retains
+ * the target the user actually entered and opens without automatic execution.
  *
  * Importing `./monacoEnv` here ensures Monaco's worker wiring and the
  * local loader config run before the editor mounts.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as AntdApp,
   Alert,
@@ -50,14 +48,19 @@ import {
   PlayCircleOutlined,
   PlusOutlined,
   StarOutlined,
-  ThunderboltOutlined
+  ThunderboltOutlined,
+  HistoryOutlined
 } from '@ant-design/icons'
-import Editor from '@monaco-editor/react'
+import Editor, { type OnMount } from '@monaco-editor/react'
 import JsonView from './JsonView'
 import DslFavoriteModal from './DslFavoriteModal'
+import QueryTargetFields from './QueryTargetFields'
+import QueryHistoryDrawer from './QueryHistoryDrawer'
+import { useQueryDrafts } from './QueryStorageControl'
+import { hasUnsafeJsonNumber } from '../utils/queryNumbers'
 import { useWorkspaceStore } from '../stores/workspace.store'
 import { useThemeStore } from '../stores/theme.store'
-import type { DocumentHit, DslFavorite } from '@shared/ipc'
+import type { DocumentHit, DslFavorite, QueryHistoryEntry } from '@shared/ipc'
 import type { DslTab } from '../stores/workspace.store'
 
 // Side-effect import — wires Monaco workers + loader config before the
@@ -66,7 +69,24 @@ import './monacoEnv'
 
 const { Text } = Typography
 
-const DEFAULT_DSL = '{\n  "query": {\n    "match_all": {}\n  },\n  "size": 20\n}'
+const editorOptions = {
+  ariaLabel: 'DSL 查询编辑器，按 Ctrl+Enter 执行',
+  minimap: { enabled: false },
+  fontSize: 13,
+  tabSize: 2,
+  scrollBeyondLastLine: false,
+  automaticLayout: true,
+  renderLineHighlight: 'gutter',
+  wordWrap: 'on'
+} as const
+
+const bindRunCommand: OnMount = (editor, monaco) => {
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+    const state = useWorkspaceStore.getState()
+    const current = state.dslTabs.find(tab => tab.id === state.activeDslTabId)
+    if (current && !current.loading) void state.runDslTabQuery(current.id)
+  })
+}
 
 function HitRow({ value }: { value: Record<string, unknown> | null }): JSX.Element {
   if (value === null) {
@@ -114,29 +134,35 @@ function RenamePopover({
   onCancel: () => void
 }): JSX.Element {
   const [value, setValue] = useState(initial)
+  const finished = useRef(false)
   // Keep the input in sync if the underlying tab title changes
   // (e.g. another panel renamed it).
   useEffect(() => {
     setValue(initial)
   }, [initial])
   const submit = (): void => {
+    if (finished.current) return
     const trimmed = value.trim()
     if (trimmed && trimmed !== initial) {
       const ok = onSubmit(trimmed)
       if (!ok) return
     }
+    finished.current = true
     onCancel()
   }
   return (
     <Space.Compact style={{ width: 220 }}>
       <Input
         autoFocus
+        aria-label="查询标签名称"
+        autoComplete="off"
+        maxLength={128}
         size="small"
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onPressEnter={submit}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onCancel()
+          if (e.key === 'Escape') { finished.current = true; onCancel() }
         }}
         // Blur acts as confirm — the most common popover pattern.
         onBlur={submit}
@@ -159,29 +185,33 @@ export default function DslQueryPanel(): JSX.Element {
   const updateDslTabContent = useWorkspaceStore((s) => s.updateDslTabContent)
   const setDslTabIndex = useWorkspaceStore((s) => s.setDslTabIndex)
   const runDslTabQuery = useWorkspaceStore((s) => s.runDslTabQuery)
+  const clearDslTab = useWorkspaceStore(s => s.clearDslTab)
+  const restore = useWorkspaceStore(s => s.restoreDslTabsFromDrafts)
 
   // V0.3.5 B-4: favorites modal visibility.
+  const [renaming, setRenaming] = useState<string | null>(null)
   const [favoriteOpen, setFavoriteOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   // `parseError` is scoped to the editor content of the *current*
   // edit — the Monaco editor handles syntax highlighting, but we
   // also surface a parse error as a tag on the run button so the
   // user knows why it's disabled.
   const [parseError, setParseError] = useState<string | null>(null)
   const [showRaw, setShowRaw] = useState<boolean>(false)
+  const handleEditorChange = useCallback((value: string | undefined) => {
+    if (!activeDslTabId) return
+    setParseError(null)
+    updateDslTabContent(activeDslTabId, value ?? '')
+  }, [activeDslTabId, updateDslTabContent])
 
-  // Auto-create a default tab the first time the panel mounts for
-  // a selected index. The store resets the list on connection /
-  // index change, so this effect runs again after every navigation
-  // and gives the user a starting point.
-  useEffect(() => {
-    if (selectedIndex && dslTabs.length === 0) {
-      addDslTab()
-    }
-    // We intentionally only react to selectedIndex; the other
-    // dependencies are read inside `addDslTab` and we don't want
-    // to re-trigger on every list mutation.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedIndex])
+  const editors = useMemo(() => dslTabs.map(tab => ({
+    id: tab.id, title: tab.title, dsl: tab.dsl, targetName: tab.indexName,
+    active: tab.id === activeDslTabId
+  })), [dslTabs, activeDslTabId])
+  const draft = useQueryDrafts({
+    connectionId: activeConnectionId!, resourceName: selectedIndex!,
+    queryLanguage: 'elasticsearch-dsl', kind: 'dsl'
+  }, editors, restore)
 
   const activeTab = useMemo<DslTab | null>(() => {
     if (!activeDslTabId) return null
@@ -189,15 +219,16 @@ export default function DslQueryPanel(): JSX.Element {
   }, [dslTabs, activeDslTabId])
 
   /** True only when the editor content is syntactically valid JSON. */
+  const activeDsl = activeTab?.dsl
   const isValidJson = useMemo<boolean>(() => {
-    if (!activeTab) return false
+    if (!activeDsl) return false
     try {
-      JSON.parse(activeTab.dsl)
+      JSON.parse(activeDsl)
       return true
     } catch {
       return false
     }
-  }, [activeTab])
+  }, [activeDsl])
 
   const handleAddTab = (): void => {
     if (!selectedIndex) {
@@ -209,9 +240,13 @@ export default function DslQueryPanel(): JSX.Element {
 
   const handleCloseTab = (id: string): void => {
     closeDslTab(id)
+    setParseError(null)
+    if (dslTabs.length === 1) addDslTab()
   }
 
   const handleSelectTab = (id: string): void => {
+    setParseError(null)
+    setShowRaw(false)
     selectDslTab(id)
   }
 
@@ -227,12 +262,15 @@ export default function DslQueryPanel(): JSX.Element {
     if (!activeTab) return
     try {
       const parsed = JSON.parse(activeTab.dsl) as unknown
+      if (hasUnsafeJsonNumber(activeTab.dsl)) {
+        message.warning('数值超出安全精度，未修改原文。请先为编号加上引号或调整数值。')
+        return
+      }
       updateDslTabContent(activeTab.id, JSON.stringify(parsed, null, 2))
       setParseError(null)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setParseError(msg)
-      message.error(`JSON 不合法：${msg}`)
+    } catch {
+      setParseError('请检查引号、逗号和括号是否完整，原文已保留。')
+      message.error('查询正文不是有效的 JSON')
     }
   }
 
@@ -240,10 +278,9 @@ export default function DslQueryPanel(): JSX.Element {
     if (!activeTab) return
     try {
       JSON.parse(activeTab.dsl)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      setParseError(msg)
-      message.error(`JSON 不合法：${msg}`)
+    } catch {
+      setParseError('请检查引号、逗号和括号是否完整，原文已保留。')
+      message.error('查询正文不是有效的 JSON')
       return
     }
     setParseError(null)
@@ -255,6 +292,18 @@ export default function DslQueryPanel(): JSX.Element {
     updateDslTabContent(activeTab.id, favorite.dsl)
     setParseError(null)
     message.success(`已加载收藏 "${favorite.name}"`)
+  }
+
+  const handleOpenHistoryEntry = (entry: QueryHistoryEntry): void => {
+    if (entry.queryOmitted) return
+    addDslTab({
+      title: entry.title?.trim() || '历史 ' + new Date(entry.startedAt).toLocaleTimeString(),
+      indexName: entry.resourceName,
+      dsl: entry.dsl ?? JSON.stringify(entry.query, null, 2)
+    })
+    setParseError(null)
+    setHistoryOpen(false)
+    message.success('已在新标签打开，尚未执行')
   }
 
   const hits = activeTab?.results?.hits ?? []
@@ -286,20 +335,21 @@ export default function DslQueryPanel(): JSX.Element {
           <Popover
             trigger="click"
             placement="bottom"
-            destroyTooltipOnHide
+            open={renaming === tab.id}
+            onOpenChange={open => setRenaming(open ? tab.id : null)}
+            destroyOnHidden
             content={
               <RenamePopover
                 initial={tab.title}
                 onSubmit={(name) => handleRenameTab(tab.id, name)}
-                onCancel={() => {
-                  /* close on next click — antd's Popover handles it */
-                }}
+                onCancel={() => setRenaming(null)}
               />
             }
           >
             <Button
               type="text"
               size="small"
+              aria-label="重命名查询"
               icon={<EditOutlined />}
               style={{ width: 20, height: 20, padding: 0 }}
               onClick={(e) => e.stopPropagation()}
@@ -310,6 +360,7 @@ export default function DslQueryPanel(): JSX.Element {
           <Button
             type="text"
             size="small"
+            aria-label={'关闭查询 ' + tab.title}
             icon={<CloseOutlined />}
             style={{ width: 20, height: 20, padding: 0 }}
             onClick={(e) => {
@@ -323,8 +374,10 @@ export default function DslQueryPanel(): JSX.Element {
     children: null
   }))
 
+  if (!draft.ready) return <Skeleton active />
+  const crossIndex = !!activeTab?.indexName.trim() && activeTab.indexName.trim() !== selectedIndex
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+    <div className="query-editor-panel">
       <div
         style={{
           display: 'flex',
@@ -340,10 +393,12 @@ export default function DslQueryPanel(): JSX.Element {
           tabBarStyle={{ marginBottom: 0, flex: 1, minWidth: 0 }}
           style={{ flex: 1, minWidth: 0 }}
         />
+        {draft.control}
         <Tooltip title="新建查询">
           <Button
             type="text"
             size="small"
+            aria-label="新建查询"
             icon={<PlusOutlined />}
             onClick={handleAddTab}
             style={{ marginRight: 8 }}
@@ -364,16 +419,25 @@ export default function DslQueryPanel(): JSX.Element {
         <>
           <div>
             <Space style={{ marginBottom: 8 }} size="small" wrap>
-              <Tooltip title="此查询将发往该索引">
+              <Tooltip title={(crossIndex ? '跨索引查询，字段和历史来自 ' : '查询目标 · ') + (activeTab.indexName.trim() || '尚未填写')}>
                 <Input
                   size="small"
                   value={activeTab.indexName}
                   onChange={(e) => setDslTabIndex(activeTab.id, e.target.value)}
+                  aria-label="执行目标索引"
                   placeholder="目标索引"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={512}
+                  status={!activeTab.indexName.trim() ? 'error' : crossIndex ? 'warning' : undefined}
                   style={{ width: 220 }}
-                  prefix={<Text type="secondary" style={{ fontSize: 12 }}>idx</Text>}
+                  prefix={<Text type={crossIndex ? 'warning' : 'secondary'} style={{ fontSize: 12 }}>
+                    {crossIndex ? '跨索引' : '目标'}
+                  </Text>}
                 />
               </Tooltip>
+              <QueryTargetFields key={activeTab.indexName.trim()}
+                connectionId={activeConnectionId!} target={activeTab.indexName.trim()} />
               <Button
                 icon={<CheckCircleOutlined />}
                 onClick={handleFormat}
@@ -392,12 +456,25 @@ export default function DslQueryPanel(): JSX.Element {
               >
                 执行查询
               </Button>
+              {activeTab.loading && (
+                <Button size="small" onClick={() => { clearDslTab(activeTab.id); message.info('已停止查询') }}>
+                  停止
+                </Button>
+              )}
               <Button
                 icon={<StarOutlined />}
                 onClick={() => setFavoriteOpen(true)}
                 size="small"
               >
                 收藏
+              </Button>
+              <Button
+                icon={<HistoryOutlined />}
+                onClick={() => setHistoryOpen(true)}
+                disabled={!activeTab.indexName.trim()}
+                size="small"
+              >
+                历史
               </Button>
               <Tag color={isValidJson ? 'success' : 'error'} style={{ margin: 0 }}>
                 {isValidJson ? 'JSON 合法' : 'JSON 不合法'}
@@ -409,7 +486,7 @@ export default function DslQueryPanel(): JSX.Element {
                 border: '1px solid var(--ant-color-border)',
                 borderRadius: 4,
                 overflow: 'hidden',
-                background: '#1e1e1e'
+                background: 'var(--ant-color-bg-container)'
               }}
             >
               <Editor
@@ -417,18 +494,9 @@ export default function DslQueryPanel(): JSX.Element {
                 defaultLanguage="json"
                 value={activeTab.dsl}
                 theme={resolvedMode === 'dark' ? 'vs-dark' : 'vs'}
-                onChange={(v) =>
-                  updateDslTabContent(activeTab.id, v ?? '')
-                }
-                options={{
-                  minimap: { enabled: false },
-                  fontSize: 12,
-                  tabSize: 2,
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                  renderLineHighlight: 'gutter',
-                  wordWrap: 'on'
-                }}
+                onChange={handleEditorChange}
+                onMount={bindRunCommand}
+                options={editorOptions}
               />
             </div>
 
@@ -462,13 +530,13 @@ export default function DslQueryPanel(): JSX.Element {
               <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                 <Space size="middle" wrap>
                   <Tag icon={<ThunderboltOutlined />} color="blue">
-                    took {activeTab.results.took} ms
+                    引擎耗时 {activeTab.results.took} ms
                   </Tag>
                   <Tag color="geekblue">
-                    total {activeTab.results.totalRelation === 'gte' ? '≥ ' : ''}
+                    命中 {activeTab.results.totalRelation === 'gte' ? '≥ ' : ''}
                     {activeTab.results.total.toLocaleString('en-US')}
                   </Tag>
-                  <Tag>{hits.length} hits</Tag>
+                  <Tag>本次返回 {hits.length} 条</Tag>
                   <Button
                     size="small"
                     type="link"
@@ -532,13 +600,24 @@ export default function DslQueryPanel(): JSX.Element {
             )}
           </div>
 
-          <DslFavoriteModal
-            open={favoriteOpen}
-            currentDsl={activeTab.dsl}
-            currentIndexName={activeTab.indexName}
-            onClose={() => setFavoriteOpen(false)}
-            onSelect={handlePickFavorite}
-          />
+          {favoriteOpen && (
+            <DslFavoriteModal
+              open
+              currentDsl={activeTab.dsl}
+              currentIndexName={activeTab.indexName}
+              onClose={() => setFavoriteOpen(false)}
+              onSelect={handlePickFavorite}
+            />
+          )}
+          {historyOpen && (
+            <QueryHistoryDrawer
+              key={activeTab.indexName}
+              filter={{ connectionId: activeConnectionId!, resourceName: activeTab.indexName.trim(),
+                queryLanguage: 'elasticsearch-dsl', source: 'dsl' }}
+              onClose={() => setHistoryOpen(false)}
+              onOpenEntry={handleOpenHistoryEntry}
+            />
+          )}
         </>
       )}
     </div>

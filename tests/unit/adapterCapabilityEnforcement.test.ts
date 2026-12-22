@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { emptySearchEngineCapabilities } from '../../src/shared/searchEngine'
 import { requireOperation, type SearchEngineAdapter } from '../../src/main/search/adapter.types'
+import { beginCapabilityProbe, invalidateServerInfoCache } from '../../src/main/search/serverVersionCache'
 
 const connection = {
   id: 'capability-fixture', name: 'fixture', engineType: 'elasticsearch' as const,
@@ -26,6 +27,48 @@ function adapterWith(overrides: Record<string, unknown> = {}): SearchEngineAdapt
 }
 
 describe('adapter capability enforcement', () => {
+  afterEach(() => invalidateServerInfoCache(connection.id))
+
+  it('rejects mutations during or after a failed probe even if an earlier probe finishes successfully', async () => {
+    const caps = { ...emptySearchEngineCapabilities(), documentWrite: true, documentQuery: true }
+    const remove = vi.fn(async () => ({}))
+    const read = vi.fn(async () => ({}))
+    const adapter = adapterWith({ getCapabilities: () => caps, deleteDocument: remove, queryDocuments: read })
+    const invoke = requireOperation(adapter, 'deleteDocument')
+    const item = { index: 'books', id: '1' }
+    try {
+      await expect(invoke(connection, item)).rejects.toMatchObject({ code: 'unsupported_capability' })
+      const first = beginCapabilityProbe(connection.id)
+      await expect(invoke(connection, item)).rejects.toMatchObject({ code: 'unsupported_capability' })
+      const second = beginCapabilityProbe(connection.id)
+      expect(first.confirm()).toBe(false)
+      await expect(invoke(connection, item)).rejects.toMatchObject({ code: 'unsupported_capability' })
+      expect(remove).not.toHaveBeenCalled()
+      await requireOperation(adapter, 'queryDocuments')(connection, {
+        resourceName: 'books', queryLanguage: 'elasticsearch-dsl', query: {}
+      })
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(second.confirm()).toBe(true)
+      await invoke(connection, item)
+      expect(remove).toHaveBeenCalledTimes(1)
+      invalidateServerInfoCache(connection.id)
+      await expect(invoke(connection, item)).rejects.toMatchObject({ code: 'unsupported_capability' })
+      expect(remove).toHaveBeenCalledTimes(1)
+    } finally { invalidateServerInfoCache(connection.id) }
+  })
+
+  it('requires document write permission for bulk imports and mapping updates', async () => {
+    beginCapabilityProbe(connection.id).confirm()
+    const caps = { ...emptySearchEngineCapabilities(), importExport: true, bulkTransfer: true,
+      schema: true, mappings: true, indexManagement: true, documentWrite: false }
+    const write = vi.fn()
+    const adapter = adapterWith({ getCapabilities: () => caps, importDocuments: write, updateIndexMapping: write })
+    for (const op of ['importDocuments', 'updateIndexMapping'] as const) {
+      await expect(requireOperation(adapter, op)(connection, {} as never)).rejects.toMatchObject({ code: 'unsupported_capability' })
+    }
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it('blocks an implemented operation when the resolved connection capability is false', async () => {
     const capabilities = emptySearchEngineCapabilities()
     capabilities.documentQuery = false
@@ -58,6 +101,7 @@ describe('adapter capability enforcement', () => {
   })
 
   it('checks task-specific reindex and query-mutation flags', async () => {
+    beginCapabilityProbe(connection.id).confirm()
     const capabilities = emptySearchEngineCapabilities()
     capabilities.tasks = true
     capabilities.reindex = false
@@ -69,6 +113,21 @@ describe('adapter capability enforcement', () => {
     await expect(invoke(connection, { resourceName: 'books', operation: 'reindex', body: {} })).rejects.toMatchObject({ code: 'unsupported_capability' })
     await expect(invoke(connection, { resourceName: 'books', operation: 'deleteByQuery', body: {} })).rejects.toMatchObject({ code: 'unsupported_capability' })
     expect(executeTask).not.toHaveBeenCalled()
+  })
+
+  it('discards a write if the connection is re-probed during async capability resolution', async () => {
+    beginCapabilityProbe(connection.id).confirm()
+    const write = vi.fn()
+    const adapter = adapterWith({
+      getCapabilities: async () => {
+        beginCapabilityProbe(connection.id).confirm()
+        return { ...emptySearchEngineCapabilities(), documentWrite: true }
+      },
+      deleteDocument: write
+    })
+    await expect(requireOperation(adapter, 'deleteDocument')(connection, { index: 'books', id: '1' }))
+      .rejects.toMatchObject({ code: 'unsupported_capability' })
+    expect(write).not.toHaveBeenCalled()
   })
 
   it('preserves async export streaming while enforcing bulk capability', async () => {

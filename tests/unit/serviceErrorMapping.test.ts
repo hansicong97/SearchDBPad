@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginCapabilityProbe } from '../../src/main/search/serverVersionCache'
 import { SearchEngineError } from '../../src/main/search/errors'
 
 const mocks = vi.hoisted(() => ({
@@ -29,6 +30,7 @@ function serverError() {
 }
 
 beforeEach(() => {
+  beginCapabilityProbe(connection.id).confirm()
   vi.clearAllMocks()
   mocks.loadDslFavorites.mockReturnValue([])
 })

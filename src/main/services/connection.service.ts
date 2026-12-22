@@ -244,6 +244,19 @@ export function createConnection(
   }
 }
 
+/** Editing and testing both accept a blank password for the same saved
+ * destination. Never send that credential to a newly typed endpoint. */
+function passwordFor(input: SearchConnectionInput, existing?: SearchConnection): string | undefined {
+  if (input.authType !== 'basic') return undefined
+  if (input.password || !existing?.password) return input.password
+  const endpoint = (url: string): string => url.trim().replace(/\/+$/, '')
+  if (endpoint(input.url) !== endpoint(existing.url) || input.username?.trim() !== existing.username ||
+      (input.engineType ?? 'elasticsearch') !== (existing.engineType ?? 'elasticsearch')) {
+    throw new ConnectionValidationError('更换地址、引擎或用户名后，请重新输入密码')
+  }
+  return existing.password
+}
+
 export function updateConnection(
   input: SearchConnectionInput
 ): ApiResponse<SearchConnection> {
@@ -266,17 +279,7 @@ export function updateConnection(
       authType: input.authType,
       username:
         input.authType === 'basic' ? input.username?.trim() : undefined,
-      // V0.3.9 security: a blank password on an update means "keep
-      // what's stored". The renderer now intentionally leaves the
-      // password field empty when editing so the saved credential
-      // is never round-tripped through the form. Without this guard,
-      // submitting an unchanged form would wipe the stored password.
-      password:
-        input.authType === 'basic'
-          ? (input.password && input.password.length > 0
-              ? input.password
-              : existing.password)
-          : undefined,
+      password: passwordFor(normalizedInput, existing),
       // V0.3.9 bug fix: `??` falls through on both `undefined` and
       // `null`, so it cannot distinguish "not provided" from
       // "explicitly cleared (move to 未分组)". Use the `in` check so
@@ -290,9 +293,11 @@ export function updateConnection(
     }
     list[idx] = merged
     saveConnections(list)
-    // URL / auth may have changed; drop the cached server info so the
-    // adapter re-detects on next use.
-    invalidateServerInfoCache(merged.id)
+    // A rename or move preserves the existing (possibly failed) probe.
+    // Changes affecting the server or its credentials require a fresh probe.
+    if (merged.url !== existing.url || merged.engineType !== existing.engineType ||
+        merged.authType !== existing.authType || merged.username !== existing.username ||
+        merged.password !== existing.password) invalidateServerInfoCache(merged.id)
     return { success: true, data: publicConnection(merged) }
   } catch (err) {
     return connectionError(err, 'connection:update')
@@ -433,15 +438,20 @@ export async function testConnection(
     const testInput: SearchConnectionInput = {
       ...input,
       engineType: input.engineType ?? existing?.engineType ?? 'elasticsearch',
-      username: input.username ?? existing?.username,
-      password: input.authType === 'basic' && !input.password ? existing?.password : input.password
+      username: input.username ?? existing?.username
     }
     validateConnectionInput(testInput, false)
+    testInput.password = passwordFor(testInput, existing)
     // Build an in-memory connection (not persisted) for the test request.
-    const conn: SearchConnection = normalizeConnection(testInput)
+    // A trial URL must never seed a version cache for the saved destination.
+    const conn: SearchConnection = normalizeConnection({ ...testInput, id: undefined })
     const adapter = await getSearchEngineAdapter(conn.engineType)
-    const result = await adapter.testConnection(conn)
-    return { success: true, data: result }
+    try {
+      const result = await adapter.testConnection(conn)
+      return { success: true, data: result }
+    } finally {
+      invalidateServerInfoCache(conn.id)
+    }
   } catch (err) {
     return connectionError(err, 'connection:test')
   }

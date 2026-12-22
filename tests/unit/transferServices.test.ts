@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beginCapabilityProbe } from '../../src/main/search/serverVersionCache'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ImportInput } from '../../src/main/search/adapter.types'
@@ -13,7 +14,12 @@ import { getJobSignal, isJobActive, markCancelled } from '../../src/main/service
 const dirs: string[] = []
 const connection = { id: 'test', engineType: 'elasticsearch' }
 const manifest = { protocolFamily: 'elasticsearch-rest', transferFormats: ['json', 'csv', 'ndjson'] }
-beforeEach(() => { state.resolve.mockReset(); state.imported.mockReset(); state.exported.mockReset() })
+beforeEach(() => {
+  beginCapabilityProbe(connection.id).confirm()
+  state.resolve.mockReset()
+  state.imported.mockReset()
+  state.exported.mockReset()
+})
 afterEach(async () => { await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))) })
 async function directory(): Promise<string> {
   const dir = await mkdtemp(path.join(process.cwd(), '.searchdbpad-services-'))

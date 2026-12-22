@@ -181,9 +181,14 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
     // in sync so the page can show the most recent successful probe.
     const res = await window.searchApi.connections.test(input)
     if (res.success && res.data) {
+      if (!res.data.reachable) {
+        set({ lastTestResult: null })
+        return { ok: false, error: res.data.message ?? '无法连接，请检查地址和认证信息' }
+      }
       set({ lastTestResult: res.data })
       return { ok: true, result: res.data }
     }
+    set({ lastTestResult: null })
     return { ok: false, error: res.error?.message ?? '测试连接失败' }
   },
 
