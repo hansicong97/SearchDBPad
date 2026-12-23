@@ -5,7 +5,7 @@ param(
   [Parameter(Mandatory)][string]$Distribution,
   [string]$Java8Home = $env:JAVA_HOME,
   [ValidateRange(1024,64000)][int]$Port = 19281,
-  [ValidateSet('probe','workbench','ui','auth')][string]$Mode = 'workbench',
+  [ValidateSet('probe','workbench','ui','auth','nativeui')][string]$Mode = 'workbench',
   [switch]$NativeProbe,
   [switch]$PreviewAsar,
   [switch]$Benchmark,
@@ -32,7 +32,9 @@ if ($major -eq 6 -and (!$Java8Home -or !(Test-Path -LiteralPath (Join-Path $Java
 $electron = Join-Path $project 'node_modules\electron\dist\electron.exe'
 $test = Join-Path $PSScriptRoot 'workbench.cjs'
 if ($PreviewAsar -and ($Mode -eq 'probe' -or $Benchmark)) { throw 'The preview check requires a desktop run without benchmarking' }
-$appEntry = if ($PreviewAsar) { 'release\phase1-preview\win-unpacked\resources\app.asar' } else { 'dist\main\index.js' }
+$appEntry = if ($Mode -eq 'nativeui') { 'tests\native-ui\run.cjs' }
+  elseif ($PreviewAsar) { 'release\phase1-preview\win-unpacked\resources\app.asar' }
+  else { 'dist\main\index.js' }
 if ($Mode -ne 'probe' -and !(Test-Path -LiteralPath (Join-Path $project $appEntry))) { throw 'Build the selected desktop client first' }
 
 $id = 'sdbp-' + [guid]::NewGuid().ToString('N')
@@ -71,7 +73,7 @@ if ($major -eq 8) {
 }
 $lines | Set-Content -LiteralPath (Join-Path $conf 'elasticsearch.yml') -Encoding utf8NoBOM
 $previous = @{}
-foreach ($key in @('ES_PATH_CONF','ES_TMPDIR','ES_JAVA_HOME','JAVA_HOME','ES_JAVA_OPTS','SDBP_LIVE_URL','SDBP_LIVE_ID','SDBP_LIVE_PASSWORD','SDBP_NATIVE_PROBE','SDBP_LIVE_MODE','NODE_ENV','ELECTRON_RUN_AS_NODE','SDBP_BENCH','SDBP_START')) {
+foreach ($key in @('ES_PATH_CONF','ES_TMPDIR','ES_JAVA_HOME','JAVA_HOME','ES_JAVA_OPTS','SDBP_LIVE_URL','SDBP_LIVE_ID','SDBP_LIVE_DIR','SDBP_LIVE_PASSWORD','SDBP_NATIVE_PROBE','SDBP_LIVE_MODE','NODE_ENV','ELECTRON_RUN_AS_NODE','SDBP_BENCH','SDBP_START')) {
   $previous[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 $env:ES_PATH_CONF = $conf
@@ -123,11 +125,17 @@ try {
   if ($Mode -ne 'probe') {
     $env:SDBP_LIVE_URL = $base
     $env:SDBP_LIVE_ID = $id
+    $env:SDBP_LIVE_DIR = $run
     $env:SDBP_LIVE_PASSWORD = if ($Mode -eq 'auth') { $password } else { $null }
     $env:SDBP_NATIVE_PROBE = if ($NativeProbe) { '1' } else { $null }
     $env:SDBP_LIVE_MODE = $Mode
     $env:NODE_ENV = 'production'
     $env:ELECTRON_RUN_AS_NODE = $null
+    if ($Mode -eq 'nativeui') {
+      & node (Join-Path $project $appEntry)
+      if ($LASTEXITCODE) { throw "Native window check failed for $expected" }
+      return
+    }
     $passes = if ($Mode -eq 'ui') { @('ui', 'restart', 'unreadable') } else { @($Mode) }
     foreach ($pass in $passes) {
       $env:SDBP_LIVE_MODE = $pass

@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; base-uri 'none'">
+<title>SearchDBPad · GPUI 两轮性能对照</title>
+<style>
+:root{--ink:#132f39;--muted:#4c6671;--line:#d5e2e4;--paper:#f3f7f8;--old:#597598;--new:#00746e;--warn:#a64312}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1120px,94%);margin:auto}
+header{background:#11323b;color:white}header>div,.row,nav,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header>div,.row{justify-content:space-between}
+header>div{padding:13px 0}header strong{font-size:20px;letter-spacing:-.45px;display:flex;align-items:center;gap:10px}
+header nav{gap:20px}header a{color:#bdece6;text-decoration:none;font-size:14px}
+a{color:var(--new);text-underline-offset:4px}
+a:hover{text-decoration:underline}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(26px,3.2vw,38px);line-height:1.35;margin:30px 0 7px}
+h2{font-size:21px;line-height:1.5}
+p,small,.legend,footer{color:var(--muted)}p{margin-top:6px}
+small,.legend,footer,.note{font-size:13px}
+section{margin:23px 0 34px;scroll-margin-top:10px}
+article{background:white;border:1px solid var(--line);border-radius:10px;padding:18px 24px}
+.legend i{display:inline-block;width:15px;height:8px;border-radius:2px;margin-right:5px}
+.old{color:var(--old)}.new,.ok{color:var(--new)}.miss{color:var(--warn)}
+#score{font-weight:650}
+table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}
+td,th{padding:9px 11px;text-align:right;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left;padding-left:0}
+td:last-child,th:last-child{padding-right:0}
+th{font-weight:500;color:var(--muted);font-size:13px}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:#f3f8f8}
+.scroll{overflow:auto;max-height:360px;margin-top:10px}
+.scroll thead{position:sticky;top:0;background:white;z-index:1}
+#overview{margin:12px 0}#overview td{padding-block:12px;font-size:15px}#overview td:first-child{font-weight:600}
+.pair{width:34%;text-align:left;position:relative;padding:0 8px}
+.pair div{position:relative;background:var(--paper);height:24px;display:flex;flex-direction:column;gap:4px;padding:2px 0}
+.pair b{background:var(--old);height:8px;border-radius:0 3px 3px 0}
+.pair b+b{background:var(--new)}
+.pair i{position:absolute;top:-3px;bottom:-3px;border-left:2px dashed #c45f2b}
+#detail{margin-top:30px}
+button,select{font:inherit;font-size:14px;color:var(--ink);background:white;border:1px solid #bdcfd3;border-radius:5px;padding:6px 13px;cursor:pointer;max-width:100%}
+button:hover{background:#e2efed}
+button[aria-pressed=true]{background:var(--new);border-color:var(--new);color:white}
+button:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,.scroll:focus-visible{outline:3px solid #cf732c;outline-offset:3px}
+#modes{gap:3px;padding:3px;background:#dce9eb;border-radius:7px}
+#modes button{background:transparent;border:none}
+#modes button[aria-pressed=true]{background:white;color:var(--new);font-weight:700}
+#panel{margin-top:14px}
+#panel h3{margin:0;font-size:17px}
+#plot{margin:14px 0}
+.stage{display:grid;grid-template-columns:65px minmax(0,1fr) 75px;align-items:center;gap:10px;margin:5px 0;font-size:13px;text-align:right}
+.stage>div{height:16px;display:flex;background:#f2f6f7;border-radius:2px;overflow:hidden}
+#plot .legend{margin:0 0 13px 75px;gap:14px}
+#plot .stage:nth-of-type(7){margin-top:14px}
+.bars{position:relative;height:176px;display:flex;gap:clamp(1px,.55vw,7px);border-bottom:1px solid #a6bbbf;margin:22px 0 27px 44px}
+.bars .line{position:absolute;width:100%;left:0;border-top:1px solid var(--line);pointer-events:none}
+.bars .line span{position:absolute;right:calc(100% + 9px);top:-11px;font-size:12px;color:var(--muted)}
+.bars .limit{border-top:2px dashed #ba5a2a;z-index:1}.bars .limit span{color:var(--warn);font-weight:600}
+.bars button{position:relative;display:flex;align-items:end;justify-content:center;gap:1px;flex:1;min-width:0;background:none;border:none;border-radius:0;padding:0}
+.bars button:is(:hover,[aria-pressed=true]){background:#d9efef}
+.bars button b{width:42%;max-width:11px;border-radius:2px 2px 0 0;background:var(--old)}
+.bars button b+b{background:var(--new)}
+.bars button span{position:absolute;bottom:-22px;color:var(--muted);font-size:12px}
+#readout{padding:10px 14px;background:#eef6f5;border-left:3px solid var(--new);font-size:14px}
+#readout b{margin-right:14px}
+#readout p{font-size:13px}
+details{border-top:1px solid var(--line);padding-top:12px;margin-top:14px}
+summary{cursor:pointer;color:var(--new);font-weight:600}
+details p{font-size:14px}
+#shots figure{margin:12px 0 8px;background:#dbe7e9;border-radius:8px;padding:12px}
+img{display:block;max-width:100%;max-height:720px;margin:auto;object-fit:contain}
+footer{border-top:1px solid #c6d6da;padding:14px 0 34px;overflow-wrap:anywhere}
+#source{display:block}
+[hidden]{display:none!important}
+@media(max-width:820px){
+ .pair{display:none}
+ article{padding:15px}
+ main,header>div{width:94%}
+ #overview td{font-size:14px}
+}
+@media(max-width:560px){
+ body{font-size:14px}
+ main,header>div{width:93%}
+ header nav{gap:14px}
+ header>div{gap:4px}
+ h1{margin-top:22px}h2{font-size:18px}
+ article{padding:12px}
+ button,select{padding:6px 9px;font-size:13px}
+ #overview{white-space:normal;table-layout:fixed}
+ #overview td,#overview th{font-size:12px;padding:9px 2px;overflow-wrap:anywhere}
+ #overview td:first-child,#overview th:first-child{width:28%}
+ #overview td:last-child,#overview th:last-child{width:14%}
+ #overview .diff{display:none}
+ #plot .legend{margin-left:0;gap:7px}
+ .stage{grid-template-columns:43px minmax(0,1fr) 51px;gap:6px;font-size:12px}
+ .bars{margin-left:30px}
+ .bars button span{font-size:11px}
+ #shots figure{padding:4px}
+ .row{gap:7px}
+}
+</style>
+</head>
+<body>
+<header><div>
+<strong><svg width="26" height="28" viewBox="0 0 26 28" aria-hidden="true" fill="none" stroke="#a5ede0" stroke-width="1.8">
+<ellipse cx="13" cy="6" rx="10" ry="4"/><path d="M3 6v15c0 5.5 20 5.5 20 0V6M3 13.5c0 5.5 20 5.5 20 0"/></svg>SearchDBPad</strong>
+<nav aria-label="页面章节"><a href="#detail">逐轮测量</a><a href="#shots">桌面截图</a><a href="#ab">同机对照</a></nav>
+</div></header>
+<main>
+<h1>GPUI 两轮性能对照</h1>
+<p id="env">请将 data.js 与此页放在同一目录。</p>
+<section aria-label="两轮目标对照">
+<article>
+<div class="row"><h2 id="score"></h2>
+<div class="legend"><span><i style="background:var(--old)"></i>上轮</span><span><i style="background:var(--new)"></i>本轮</span><span>越低越好</span></div></div>
+<table id="overview">
+<thead><tr><th>候选指标</th><th class="pair">各行按目标线对齐</th><th>上轮</th><th>本轮</th><th class="diff">变化</th><th>目标 ≤</th><th>本轮</th></tr></thead>
+<tbody id="goals"></tbody>
+</table>
+<small id="method"></small>
+<div class="scroll" id="batches" tabindex="0"></div>
+<p class="note" id="loaded"></p>
+</article>
+</section>
+<section id="detail">
+<div class="row"><h2>逐轮测量</h2><label>对比上轮　<select id="round" aria-label="本轮样本批次"><option value="0">第 1 批</option><option value="1">第 2 批</option><option value="2">第 3 批</option></select></label><nav id="modes" aria-label="选择指标">
+<button value="launch">启动</button><button value="query">热查询</button><button value="cancel">取消</button><button value="memory">内存</button>
+</nav></div>
+<article id="panel">
+<h3 id="title"></h3>
+<p id="explain" class="note"></p>
+<div id="plot"></div>
+<div id="readout" aria-live="polite"></div>
+<div id="metrics" class="scroll" tabindex="0"></div>
+<details id="raw"><summary id="rawTitle"></summary><div id="samples" class="scroll" tabindex="0"></div></details>
+</article>
+</section>
+<section id="shots">
+<div class="row"><h2>订单工作台</h2><select id="gallery" aria-label="切换桌面截图"></select></div>
+<p id="orders"></p>
+<figure><a id="source" target="_blank" rel="noopener" title="打开原图"><img id="screen" alt=""></a></figure>
+<div class="row"><small id="caption" aria-live="polite"></small><nav aria-label="翻页"><button id="prev">上一张</button><button id="next">下一张</button></nav></div>
+<p class="note">万行表格和 403 来自代理模拟。中文测试覆盖程序发送字符或模拟组合文本，真实输入法候选窗和物理多屏切换仍需另验。</p>
+</section>
+<section id="ab">
+<article>
+<h2>同一节点的三种配置</h2>
+<p class="note">使用同一份探针程序交替启动，字体预热和加载提示策略分别切换。未测空闲内存，数据不计入上方两轮对照。单位为 ms。</p>
+<div class="scroll" id="variants" tabindex="0"></div>
+</article>
+</section>
+<footer id="runs"></footer>
+</main>
+<script src="./data.js"></script>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const finite = Number.isFinite
+const fmt = (v, places=2) => finite(v) ? v.toFixed(places) : '—'
+const times = a => {
+  if (!a.length || !a.every(finite)) return {}
+  const s = [...a].sort((x,y) => x-y), n = s.length
+  return {median:(s[Math.floor((n-1)/2)] + s[Math.floor(n/2)])/2, p95:s[Math.ceil(n*.95)-1]}
+}
+const labels = ['上轮','本轮']
+const hues = ['var(--old)','var(--new)']
+const table = (head,rows) => '<table><thead><tr>' + head.map(t=>'<th>'+t+'</th>').join('') +
+  '</tr></thead><tbody>' + rows.map(row=>'<tr>'+row.map(t=>'<td>'+t+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+const delta = (a,b) => finite(a) && finite(b) && a!==0 ? (b>a?'+':'')+fmt((b/a-1)*100,1)+'%' : '—'
+const mem = (d,key) => {
+  const bytes=d.memory?.totals?.[key+'Bytes']
+  return finite(bytes) ? bytes/1048576 : null
+}
+const launch = (d,key) => d.launches.map(l=>l[key])
+const overview = [
+  ['可输入中位数',800,d=>times(launch(d,'editorMs')).median],
+  ['空闲工作集',150,d=>mem(d,'workingSet')],
+  ['查询 P95',25,d=>times(d.query).p95],
+  ['取消 P95',20,d=>times(d.cancel).p95]
+]
+function summary({baseline,rounds,loaded,retry,summary:stats}) {
+  const current=rounds[0], frame=current.launches[0].frame
+  el('env').textContent=['Windows x64',current.engine,frame.gpu?.device,fmt(frame.scale*100,0)+'% 缩放'].filter(Boolean).join('　')
+  const now=[stats.pooled.editorMs.median,times(stats.memoryMiB.map(r=>r.workingSet)).median,stats.pooled.query.p95,stats.pooled.cancel.p95]
+  const measures=overview.map(([, ,get],i)=>[get(baseline),now[i]])
+  const maxRatio=Math.max(1.22,...measures.flatMap((row,i)=>row.map(v=>finite(v)?v/overview[i][1]:0)))*1.03
+  let passed=0
+  el('goals').innerHTML=overview.map(([name,goal],i)=>{
+    const [a,b]=measures[i], unit=i===1?'MiB':'ms'
+    const ok=finite(b) && b<=goal
+    if (ok) passed++
+    const bar=v=>'<b style="width:'+(finite(v)?100*v/goal/maxRatio:0)+'%"></b>'
+    return '<tr><td>'+name+' <small>'+unit+'</small></td><td class="pair"><div>'+bar(a)+bar(b)+
+      '<i style="left:'+100/maxRatio+'%"></i></div></td><td class="old">'+fmt(a)+'</td><td class="new"><b>'+fmt(b)+
+      '</b></td><td class="diff">'+delta(a,b)+'</td><td>'+goal+'</td><td class="'+(ok?'ok':'miss')+'">'+
+      (!finite(b)?'缺测':ok?'达标':'超出')+'</td></tr>'
+  }).join('')
+  el('score').textContent='本轮 '+passed+' / '+overview.length+' 项达标'
+  el('method').textContent='上轮 5 次启动、查询和取消各 30 次。本轮合并 3 批，共 15 次启动，两类操作每批各预热 3 次，再各测 30 次。保留系统缓存。工作集取三次空闲快照的中位数。P95 取升序第 ⌈0.95 × 样本数⌉ 项。'
+  const batch=(name,d)=>[name,fmt(d.ms.editorMs.median),fmt(mem(d,'workingSet')),fmt(d.ms.query.p95),fmt(d.ms.cancel.p95)]
+  el('batches').innerHTML=table(['批次','可输入中位数 ms','工作集 MiB','查询 P95 ms','取消 P95 ms'],
+    [...(retry?[batch('旧版复测',retry)]:[]),...rounds.map((d,i)=>batch('第 '+(i+1)+' 批',d))])
+  el('loaded').textContent='另测加载提示已显示、正文已锁定后按 Esc，30 次取消的 P95 为 '+fmt(loaded.ms.cancel.p95)+' ms。仅验证客户端 HTTP 断开，未核实 ES 任务是否终止。'
+  el('runs').textContent=[baseline,...rounds].map((d,i)=>(i?'第 '+i+' 批':'上轮')+' '+d.id).join('　／　')
+}
+const stages=['进程启动','平台就绪','组件初始化','窗口创建','首帧回调','连接与选目标']
+const colors=['#8ba6bc','#496989','#df9d47','#00877f','#724f8f','#62bca8']
+function stagesMs(l) {
+  const p=Object.fromEntries(l.frame.phases)
+  const marks=[l.start,p.main,p.platform,p.components,p.window,l.frame.at,l.ready.at]
+  return marks.slice(1).map((v,i)=>v-marks[i])
+}
+function metricTable(rows) {
+  const head=['耗时（ms）','上轮中位数','上轮 P95','本轮中位数','本轮 P95']
+  el('metrics').innerHTML=table(head,rows.map(([title,...arr])=>[title,...arr.flatMap(values=>{
+    const s=times(values)
+    return [fmt(s.median),fmt(s.p95)]
+  })]))
+}
+function startup(pair) {
+  el('title').textContent='从拉起进程到目标可查'
+  el('explain').textContent='每条对应一次独立启动，使用同一时间轴。平台阶段可与字体预热重叠，预热时间不重复相加。首帧取首次绘制登记的下一帧回调。'
+  const max=Math.max(...pair.flatMap(d=>launch(d,'readyMs')))
+  el('plot').innerHTML='<div class="legend">'+stages.map((t,i)=>'<span><i style="background:'+colors[i]+'"></i>'+t+'</span>').join('')+'</div>'+
+    pair.map((d,i)=>d.launches.map(l=>'<div class="stage"><span>'+labels[i]+' '+l.pass+'</span><div>'+
+      stagesMs(l).map((v,j)=>'<span title="'+stages[j]+' '+fmt(v)+' ms" style="width:'+100*v/max+'%;background:'+colors[j]+'"></span>').join('')+
+      '</div><b>'+fmt(l.readyMs,1)+'</b></div>').join('')).join('')
+  metricTable([['首帧','frameMs'],['编辑器可输入','editorMs'],['目标与字段就绪','readyMs'],['含驱动等待','driverMs']]
+    .map(([label,key])=>[label,...pair.map(d=>launch(d,key))]))
+  el('rawTitle').textContent='逐次启动阶段与累计耗时（ms）'
+  el('samples').innerHTML=table(['样本',...stages,'预热重叠段¹','累计首帧','累计可输入','累计可查','含驱动'],
+    pair.flatMap((d,i)=>d.launches.map(l=>{
+      const p=Object.fromEntries(l.frame.phases)
+      return [labels[i]+' '+l.pass,...[...stagesMs(l),p.fontsEnd-p.fontsBegin,l.frameMs,l.editorMs,l.readyMs,l.driverMs].map(v=>fmt(v))]
+    })))+'<small>¹ 单列字体预热起止间隔。缺少独立打点时显示横线。</small>'
+}
+function actions(pair,key) {
+  const cancel=key==='cancel', goal=cancel?20:25
+  const rows=pair.map(d=>cancel?d.cancellations:d.queries)
+  const values=pair.map(d=>d[key]), n=Math.max(...values.map(a=>a.length))
+  el('title').textContent=(cancel?'取消':'热查询')+'耗时分布（ms）'
+  el('explain').textContent=(cancel?'取界面恢复与客户端 HTTP 断开的较晚时刻。代理暂缓转发 ES 响应，服务端任务是否终止未测。':
+    '对 sdbp-orders-a 执行 match_all，size 为 20，命中一条。计时到结果绘制后的下一帧回调。')+' 点击任意一组查看该次读数。'
+  const max=Math.ceil(Math.max(goal,...values.flat())*1.1/5)*5
+  const line=(v,cls='')=>'<div class="line '+cls+'" style="bottom:'+100*v/max+'%"><span>'+v+'</span></div>'
+  const legend=labels.map((t,i)=>'<span><i style="background:'+hues[i]+'"></i>'+t+'</span>').join('')
+  el('plot').innerHTML='<div class="legend">'+legend+'<span class="miss">虚线为 P95 目标 '+goal+' ms</span></div><div class="bars">'+
+    line(max)+line(0)+line(goal,'limit')+Array.from({length:n},(_,i)=>{
+      const label='第 '+(i+1)+' 次，'+values.map((a,j)=>labels[j]+' '+fmt(a[i])+' ms').join('，')
+      return '<button aria-label="'+label+'" title="'+label+'" data-i="'+i+'">'+values.map(a=>'<b style="height:'+
+        100*(a[i]||0)/max+'%"></b>').join('')+(!i||(i+1)%5===0?'<span>'+(i+1)+'</span>':'')+'</button>'
+    }).join('')+'</div>'
+  const buttons=el('plot').querySelectorAll('button')
+  function select(i) {
+    buttons.forEach((b,k)=>b.setAttribute('aria-pressed',k===i))
+    const r=rows[1][i], t=r?.timeline
+    el('readout').hidden=false
+    el('readout').innerHTML='<b>第 '+(i+1)+' 次</b>'+values.map((a,j)=>'<b style="color:'+hues[j]+'">'+labels[j]+' '+fmt(a[i])+' ms</b>').join('')+
+      (t?'<p>本轮累计耗时（ms）　后台完成 '+fmt(t.worker)+'　状态更新 '+fmt(t.settled)+'　绘制开始 '+fmt(t.render)+
+        '　下一帧回调 '+fmt(cancel?r.ui:r.ms)+(cancel?'　HTTP 断开 '+fmt(r.http):'')+'</p>':'')
+  }
+  buttons.forEach((b,i)=>b.onclick=()=>select(i))
+  select(values[1].indexOf(times(values[1]).p95))
+  const metrics=[[cancel?'取消完成':'查询完成',...values],['含驱动等待',...pair.map(d=>d[key+'Driver'])]]
+  if(cancel) metrics.push(['界面恢复',...pair.map(d=>d.cancelUi)],['客户端断开',...pair.map(d=>d.cancelHttp)])
+  metrics.push(['本轮绘制开始至下一帧',[],rows[1].map(r=>(cancel?r.ui:r.ms)-r.timeline?.render)])
+  metricTable(metrics)
+  el('rawTitle').textContent='逐样本耗时与本轮内部时间点（ms）'
+  el('samples').innerHTML=table(['序号','上轮','本轮','上轮含驱动','本轮含驱动','后台完成','状态更新','绘制开始','下一帧回调',...(cancel?['HTTP 断开']:[])],
+    Array.from({length:n},(_,i)=>{
+      const a=rows[0][i], b=rows[1][i], t=b?.timeline
+      return [i+1,...[a?.ms,b?.ms,a?.driver,b?.driver,t?.worker,t?.settled,t?.render,cancel?b?.ui:b?.ms,...(cancel?[b?.http]:[])].map(v=>fmt(v))]
+    }))+'<small>各时间点均从操作触发开始累计。含驱动数据另计指令发送、轮询和结果接收。</small>'
+}
+function memory(pair) {
+  el('title').textContent='空闲后的进程树快照（MiB）'
+  el('explain').textContent='上轮和本轮分别空闲 '+pair.map(d=>fmt(d.idleMs/1000,0)).join('、')+' 秒后各取一次。工作集可能重复计入共享页，私有提交含未驻留页。显存单列。'
+  const keys=['workingSet','private','dedicatedGpu','sharedGpu'], names=['工作集','私有提交','专用显存','共享显存']
+  el('metrics').innerHTML=table(['进程树合计','上轮','本轮','变化'],keys.map((key,i)=>{
+    const vals=pair.map(d=>mem(d,key))
+    return [names[i],...vals.map(v=>fmt(v)),delta(...vals)]
+  }))
+  el('rawTitle').textContent='逐进程读数（MiB）'
+  el('samples').innerHTML=table(['轮次','进程 ID',...names],pair.flatMap((d,i)=>d.memory.processes.map(p=>
+    [labels[i],Number(p.pid),...keys.map(k=>fmt(mem({memory:{totals:p}},k)))])))
+}
+function gallery(d) {
+  const names={'orders-light-1366x768':'订单查询','orders-dark-1536x864':'深色工作台','orders-dark-1093x614':'深色窄屏',
+    'orders-light-911x512':'紧凑布局','orders-light-670x470':'窄窗','document':'展开文档','json':'JSON 响应',
+    'fields-drawer':'字段抽屉','field-search':'字段搜索','empty':'空结果','loading':'等待结果','cancelled':'已停止',
+    'denied':'模拟 403','10000-middle':'模拟第 5,000 行','10000-end':'模拟第 10,000 行','chinese-text':'中文字符',
+    'preedit':'模拟中文预编辑','composed':'模拟组合文本提交','split':'分栏拖动'}
+  const list=d.captures.filter(c=>/^gp-[\w-]+\.png$/.test(c.file)), menu=el('gallery')
+  if (!list.length) {el('shots').hidden=true;return}
+  list.forEach((c,i)=>menu.add(new Option(names[c.file.slice(3,-4)]||c.file,i)))
+  function show(index) {
+    const i=(index+list.length)%list.length,c=list[i]
+    menu.value=i
+    el('screen').alt=menu.options[i].text
+    el('source').href=el('screen').src='desktop/'+c.file
+    el('caption').textContent=(i+1)+' / '+list.length+'　'+menu.options[i].text+'　'+c.pixels.join(' × ')+' px　'+fmt(c.scale*100,0)+'% 缩放'
+  }
+  el('prev').onclick=()=>show(+menu.value-1)
+  el('next').onclick=()=>show(+menu.value+1)
+  menu.onchange=()=>show(+menu.value)
+  show(Math.max(0,list.findIndex(c=>c.file==='gp-orders-light-1366x768.png')))
+  if (d.order) el('orders').textContent='近一天失败订单命中 '+d.order.total+' 条，返回 '+d.order.ids.length+' 条。'+
+    (d.reuse?.after-d.reuse?.before===1?'表格、展开文档和 JSON 共用一次搜索。':'')+'点击截图可查看原图。'
+}
+function render(data) {
+  const {baseline,rounds,desktop,controls}=data
+  summary(data)
+  const modes=el('modes').querySelectorAll('button')
+  function update(key) {
+    const pair=[baseline,rounds[Number(el('round').value)]]
+    modes.forEach(b=>b.setAttribute('aria-pressed',b.value===key))
+    el('plot').replaceChildren()
+    el('readout').hidden=true
+    el('raw').open=false
+    if(key==='launch') startup(pair)
+    else if(key==='memory') memory(pair)
+    else actions(pair,key)
+  }
+  modes.forEach(b=>b.onclick=()=>update(b.value))
+  el('round').onchange=()=>update(el('modes').querySelector('[aria-pressed="true"]').value)
+  update('launch')
+  gallery(desktop)
+  const titles=['串行加载字体，立即刷新','并行预热字体，立即刷新','并行预热，合并短请求刷新']
+  el('variants').innerHTML=table(['试验条件','可输入中位数','可查中位数','查询 P95','取消 P95'],
+    controls.map((d,i)=>[titles[i],fmt(times(launch(d,'editorMs')).median),fmt(times(launch(d,'readyMs')).median),
+      fmt(times(d.query).p95),fmt(times(d.cancel).p95)]))
+}
+if (window.LATENCY) render(window.LATENCY)
+</script>
+</body>
+</html>

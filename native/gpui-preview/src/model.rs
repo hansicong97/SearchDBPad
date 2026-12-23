@@ -1,0 +1,105 @@
+use searchdbpad_transport::parse_input;
+use serde_json::{Value, json};
+
+pub const DSL: &str = "{\n  \"query\": {\n    \"match_all\": {}\n  },\n  \"size\": 20\n}";
+pub const SOLR: &str = "{\n  \"q\": \"*:*\",\n  \"fq\": [],\n  \"rows\": 20\n}";
+pub const ENGINES: [&str; 3] = ["elasticsearch", "opensearch", "solr"];
+pub const TITLES: [&str; 3] = ["Elasticsearch", "OpenSearch", "Solr"];
+pub const ENDPOINT: &str = "http://127.0.0.1:9200";
+pub const SOLR_ENDPOINT: &str = "http://127.0.0.1:8983/solr";
+
+pub fn field_token(prefix: &str, name: &str) -> String {
+    let mut inside = false;
+    let mut escaped = false;
+    for c in prefix.chars() {
+        if !escaped && c == '"' {
+            inside = !inside;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    let encoded = Value::String(name.to_string()).to_string();
+    if inside {
+        encoded[1..encoded.len() - 1].to_owned()
+    } else {
+        encoded
+    }
+}
+
+pub fn request(
+    id: &str,
+    target: &str,
+    seq: u64,
+    solr: bool,
+    text: &str,
+) -> Result<(String, String), String> {
+    // Validate before embedding, leaving the original tokens intact for N2.
+    if text.len() > 256 * 1024 {
+        return Err("查询超过 256 KiB".into());
+    }
+    if !parse_input(text).is_ok_and(|v| v.is_object()) {
+        return Err("查询需为完整 JSON 对象，请检查语法、重复键或数字精度".into());
+    }
+    let mut key = json!({"connectionId":id, "resourceName":target, "requestSeq":seq});
+    let cancel = json!({"version":1,"kind":"cancel","payload":key}).to_string();
+    key["queryLanguage"] = if solr { "solr" } else { "elasticsearch-dsl" }.into();
+    let mut head = key.to_string();
+    head.pop();
+    Ok((
+        format!(r#"{{"version":1,"kind":"query","payload":{head},"query":{text}}}}}"#),
+        cancel,
+    ))
+}
+
+pub fn public_error(reply: &Value) -> String {
+    let code = reply["payload"]["code"].as_str().unwrap_or("unknown");
+    let message = match code {
+        "forbidden" | "permission_denied" => "无权访问，请检查资源权限",
+        "unauthorized" | "authentication_failed" => "认证失败，请检查账号",
+        "invalid_request" => "参数不符合只读查询约束",
+        "network_error" => "无法连接，请检查地址与服务状态",
+        _ => reply["payload"]["message"]
+            .as_str()
+            .unwrap_or("请求失败，请重试"),
+    };
+    format!("{message} · {code}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quoted_and_unquoted_fields() {
+        assert_eq!(field_token("{", "字段"), "\"字段\"");
+        assert_eq!(field_token(r#"{"a":"x\""#, "a\"b"), "a\\\"b");
+        assert_eq!(field_token(r#"{"a":"x\\","#, "b"), "\"b\"");
+    }
+    #[test]
+    fn requests_bound_to_one_target() {
+        let (body, cancel) = request("con1", "orders", 7, false, DSL).unwrap();
+        let parsed = parse_input(&body).unwrap();
+        let key = parse_input(&cancel).unwrap();
+        assert_eq!(parsed["payload"]["query"]["size"], 20);
+        for k in ["connectionId", "resourceName", "requestSeq"] {
+            assert_eq!(parsed["payload"][k], key["payload"][k]);
+        }
+        assert_eq!(key["kind"], "cancel");
+        let solr = request("con2", "core", 8, true, SOLR).unwrap().0;
+        assert_eq!(
+            parse_input(&solr).unwrap()["payload"]["queryLanguage"],
+            "solr"
+        );
+    }
+    #[test]
+    fn rejects_invalid_or_lossy_body() {
+        for s in [
+            "[]",
+            "null",
+            "{}",
+            r#"{"q":1,"q":2}"#,
+            r#"{"size":9007199254740993}"#,
+            "{} }",
+        ] {
+            assert_eq!(request("c", "a", 1, false, s).is_ok(), s == "{}");
+        }
+    }
+}

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'self' file: 'unsafe-inline'; base-uri 'none'">
+<title>SearchDBPad · GPUI 启动与取消对照</title>
+<style>
+:root{--ink:#14323d;--soft:#496670;--edge:#d6e1e4;--paper:#f3f7f8;--stock:#006f68;--parallel:#4b57a3;--alert:#a6430a;--active:var(--stock)}
+body[data-variant=parallel]{--active:var(--parallel)}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+main,.wrap{width:min(1140px,94%);margin:auto}
+header{background:#11323b;color:white}
+header .wrap,.line,.tools,.switch,nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header .wrap,.line{justify-content:space-between}
+header .wrap{padding:14px 0}
+header strong{font-size:20px;display:flex;align-items:center;gap:10px}
+nav{gap:18px;font-size:14px}
+a{color:var(--stock);text-underline-offset:4px}
+nav a{color:#d5efee;text-decoration:none}
+nav a:hover{text-decoration:underline}
+h1,h2,h3,figure,p{margin:0}
+h1{font-size:clamp(26px,3vw,36px);letter-spacing:-.5px;margin:24px 0 4px}
+h2{font-size:21px}h3{font-size:16px}
+p,small,.muted,footer{color:var(--soft)}
+p{margin-top:5px}
+small,.note,footer,.tools,.switch{font-size:13px}
+section{margin:18px 0}
+article,section{scroll-margin-top:86px}
+article{background:white;border:1px solid var(--edge);border-radius:10px;padding:18px 22px;min-width:0}
+button,select{font:inherit;color:inherit;cursor:pointer;border:1px solid #b4cacf;background:white;border-radius:5px;padding:6px 12px;max-width:100%}
+button:hover{background:var(--paper)}
+:focus-visible{outline:3px solid #d77c34;outline-offset:2px}
+#bar{position:sticky;top:0;z-index:5;background:var(--paper);padding:11px 0;margin:-3px 0}
+.switch{background:#dae6e9;border-radius:7px;padding:4px;gap:3px}
+.switch button{background:transparent;border:0;font-weight:600;font-size:14px}
+.switch button[aria-pressed=true]{background:white;color:var(--active);box-shadow:0 1px 3px #17344020}
+#caption{color:var(--active);font-size:14px;font-weight:600}
+.scroll{overflow:auto;max-height:396px;margin-top:10px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+td,th{text-align:right;padding:8px 9px;border-bottom:1px solid var(--edge)}
+th{color:var(--soft);font-weight:500;font-size:13px}
+td:first-child,th:first-child{text-align:left;padding-left:0}
+td:last-child,th:last-child{padding-right:0}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:#f2f7f8}
+thead{position:sticky;background:white;top:0;z-index:1}
+.ok,.stock{color:var(--stock)}.miss{color:var(--alert)}.parallel{color:var(--parallel)}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin:20px 0 12px}
+.metrics>div{border-left:1px solid var(--edge);padding:0 18px}
+.metrics>div:first-child{border:0;padding-left:0}
+.metrics>div:last-child{padding-right:0}
+.metrics h3{margin-bottom:5px}
+.metric{display:flex;align-items:center;justify-content:space-between;font-size:13px;gap:6px}
+.metric b{font-size:21px}
+.metric em{font-style:normal;font-size:12px;color:var(--alert)}
+.summary{padding:10px 14px;border-radius:5px;background:#eef5f6;font-size:14px}
+.rail{width:38%;padding-inline:18px}
+.rail div{position:relative;height:11px;background:#e9f0f2;border-radius:2px}
+.rail div:after{content:"";position:absolute;top:-4px;bottom:-4px;left:var(--goal);border-left:2px dashed #ae531e}
+.rail i{display:block;height:100%;background:var(--active);border-radius:2px}
+.rail i.slow{background:#c46325}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+details{margin-top:14px;padding-top:12px;border-top:1px solid var(--edge)}
+summary{cursor:pointer;color:var(--active);font-weight:600;font-size:14px}
+.tools{margin-top:10px}
+.tools label{display:flex;align-items:center;gap:5px;cursor:pointer}
+input{accent-color:var(--active)}
+#plot{margin:16px 0 24px 38px;position:relative;height:155px;border-bottom:1px solid var(--edge);display:flex}
+#plot .rule{position:absolute;left:0;right:0;border-bottom:1px solid var(--edge);pointer-events:none}
+#plot .goal{border-bottom:2px dashed var(--alert);color:var(--alert);z-index:1}
+#plot .rule span{position:absolute;right:calc(100% + 8px);top:-10px;font-size:12px}
+#plot button{display:flex;flex:1;align-items:end;justify-content:center;min-width:0;padding:0;border:0;border-radius:0;background:transparent;position:relative}
+#plot button:hover,#plot button[aria-pressed=true]{background:#d6e5ec}
+#plot button i{width:72%;max-width:16px;background:var(--active);min-height:2px;border-radius:2px 2px 0 0}
+#plot button i.slow{background:#bd581f}
+#plot button span{position:absolute;bottom:-20px;color:var(--soft);font-size:11px}
+#plot button:focus-visible{z-index:2}
+#stressInfo{margin:12px 0;font-size:14px}
+figure{background:#e4edef;margin-top:12px;border-radius:8px;padding:12px}
+img{display:block;margin:auto;max-width:100%;max-height:710px;object-fit:contain}
+#picture{display:block}
+.file{padding:10px 0;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+.file:last-child{border:0}
+.file code{display:block;color:var(--soft);font-size:12px;margin-top:4px}
+footer{margin:20px 0 32px;border-top:1px solid var(--edge);padding:14px 0}
+[hidden]{display:none!important}
+@media(max-width:940px){
+  .pair{grid-template-columns:1fr}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  .metrics>div{padding:0 12px}
+  .metrics>div:nth-child(odd){border:0;padding-left:0}
+  .metrics>div:nth-child(even){padding-right:0}
+  .rail{width:25%}
+}
+@media(max-width:720px){
+  article{padding:14px}
+  #caption,.rail{display:none}
+  .switch{width:100%}
+  .switch button{flex:1;font-size:13px;padding:6px 3px}
+  .metric{font-size:12px;flex-wrap:wrap;gap:3px}.metric b{font-size:17px}
+  .metrics h3{font-size:15px}
+  nav{gap:12px}
+  table{font-size:13px}
+  td,th{padding:8px 6px}
+  h2{font-size:18px}
+  figure{padding:5px}
+  #plot button span{display:none}
+}
+@media(max-width:410px){
+  .metrics{grid-template-columns:1fr}
+  .metrics>div{border:0;padding:0}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <strong><svg width="27" height="27" viewBox="0 0 28 28" fill="none" stroke="#88e8d7" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="6" rx="9" ry="3"/><path d="M3 6v14c0 2 4 3 9 3M21 6v5M3 13c0 2 4 3 9 3"/><circle cx="19" cy="18" r="5"/><path d="m23 22 4 4"/></svg>SearchDBPad</strong>
+    <nav><a href="#launch">启动</a><a href="#benchmark">基准与内存</a><a href="#stress">取消长尾</a><a href="#shots">桌面截图</a><a href="#files">本地包</a><a href="summary.json">原始汇总 ↗</a></nav>
+  </div>
+</header>
+<main>
+  <h1>GPUI 启动与取消对照</h1>
+  <p>Windows x64 · 本机隔离 Elasticsearch 8.6.1 · 合成订单数据</p>
+  <p id="notice" role="alert">请将本页与 data.js 放在同一证据目录下打开。</p>
+  <div id="report" hidden>
+    <section>
+      <article>
+        <h2>常规包与实验包</h2>
+        <p>日常试用请选常规包。实验包使用 GPUI 框架补丁，将图形设备初始化移到工作线程，与主线程的 Windows 文本服务预热并行。</p>
+        <div id="metrics" class="metrics"></div>
+        <div class="summary" id="difference"></div>
+        <p class="note">按未舍入值判断目标。中位数取排序后的中间值，偶数样本取中间两项的均值。P95 取第 ⌈0.95 × 样本数⌉ 项。耗时单位为 ms。</p>
+      </article>
+    </section>
+    <div id="bar" class="line">
+      <div class="switch" role="group" aria-label="切换下方明细">
+        <button data-mode="stock" aria-pressed="true">常规包</button>
+        <button data-mode="parallel" aria-pressed="false">实验包 · GPU worker</button>
+      </div>
+      <span id="caption" aria-live="polite"></span>
+    </div>
+    <section id="launch">
+      <article>
+        <div class="line"><h2>逐次启动</h2><small id="launchCount"></small></div>
+        <p class="note">用带测量探针的 release 构建，从创建新进程起累计。首帧按 GPUI 下一帧回调记录，可输入要求编辑器获焦，可查询要求目标和字段就绪。含驱动列还计入自动化轮询等待。</p>
+        <div id="launches"></div>
+        <p id="device" class="note"></p>
+        <details>
+          <summary>查看独立诊断进程的启动阶段</summary>
+          <p class="note">以下是带额外打点的诊断构建。时间为各阶段中位数，设备初始化和文本服务可能重叠，窗口激活也可能嵌套在窗口定位期间。请勿相加或混入正式基准。</p>
+          <div id="traces"></div>
+        </details>
+      </article>
+    </section>
+    <section class="pair" id="benchmark">
+      <article>
+        <h2>正式基准</h2>
+        <div id="timings"></div>
+        <p class="note" id="tails"></p>
+        <p class="note">每轮先预热 3 次。热查询在 sdbp-orders-a 执行 match_all，size 为 20，计至结果绘制后的下一帧回调。取消取界面恢复和客户端 HTTP 断开中较晚的时刻。</p>
+      </article>
+      <article>
+        <h2>空闲进程树 <small>MiB</small></h2>
+        <div id="memory"></div>
+        <p class="note">每轮结束后空闲采样。工作集相加可能重复计入共享页，私有提交含未驻留页。两类显存单列，缺失值显示为横线。</p>
+        <h3 style="margin-top:20px">各轮正式基准 <small>ms</small></h3>
+        <div id="rounds"></div>
+      </article>
+    </section>
+    <section id="stress">
+      <article>
+        <div class="line"><h2>取消长尾</h2><small>独立压力测试 · 不并入正式基准</small></div>
+        <p class="note">三种时机交替执行。代理收到真实 ES 响应后暂缓转发，分别立即取消、在 32 ms 加载阈值附近取消，或等只读加载帧出现后按 Esc。仅验证客户端断开，未测服务端任务终止。</p>
+        <div id="groups"></div>
+        <p id="stressInfo"></p>
+        <div class="tools">
+          <label>查看<select id="group"><option value="all">全部时机</option><option value="immediate">立即取消</option><option value="threshold">阈值附近</option><option value="loaded">加载后 Esc</option></select></label>
+          <label><input type="checkbox" id="over">仅看超过 20 ms</label>
+          <small id="shown"></small>
+        </div>
+        <div id="plot" role="group" aria-label="逐次取消耗时，方向键选择样本"></div>
+        <div class="summary" id="reading" aria-live="polite"></div>
+        <details>
+          <summary>展开所选样本，按取消耗时从高到低排列</summary>
+          <p class="note">触发前为运行指令至取消指令的间隔，未计入取消耗时。含驱动列还计入指令投递与结果接收。</p>
+          <div id="samples"></div>
+        </details>
+      </article>
+    </section>
+    <section id="shots">
+      <article>
+        <div class="line">
+          <h2>桌面截图</h2>
+          <div class="tools"><button id="prev" aria-label="上一张">←</button><select id="gallery" aria-label="选择桌面截图"></select><button id="next" aria-label="下一张">→</button></div>
+        </div>
+        <p class="note" id="undo"></p>
+        <p class="note">点击可查看原图。万行使用模拟响应，中文预编辑与提交由 GPUI 模拟，字符投递未验证实体输入法候选窗。</p>
+        <figure><a id="picture" target="_blank" rel="noopener"><img id="screen" alt=""></a></figure>
+        <small id="pixels"></small>
+      </article>
+    </section>
+    <section id="files"><article><h2 id="packageTitle"></h2><div id="packages"></div></article></section>
+    <footer class="line"><span>本机单一环境的测量结果。独立启动进程可能共享系统缓存。</span><a href="summary.json">查看 summary.json</a></footer>
+  </div>
+</main>
+<script src="data.js"></script>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const fmt = value => Number.isFinite(value) ? value.toFixed(2) : '—'
+const groupNames = { immediate:'立即取消', threshold:'阈值附近', loaded:'加载后 Esc' }
+const names = { stock:'常规包', parallel:'实验包' }
+const label = (value, limit) => '<b class="'+(value > limit ? 'miss' : '')+'">'+fmt(value)+'</b>'
+const table = (id, columns, rows) => {
+  $(id).innerHTML = '<div class="scroll" tabindex="0"><table><thead><tr>'+columns.map(c => '<th scope="col">'+c+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.map(row => '<tr>'+row.map(c => '<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+}
+const statistics = ({n,median,p95,max}) => [n,fmt(median),fmt(p95),fmt(max)]
+const memory = variant => variant.memory ?? variant.memoryMiB
+function overview(variants) {
+  const definitions = [
+    ['可输入','中位数',800,'ms', v => v.pooled.editorMs.median],
+    ['空闲工作集','各轮最大值',150,'MiB', v => Math.max(...memory(v).map(row => row.workingSet))],
+    ['热查询','P95',25,'ms', v => v.pooled.query.p95],
+    ['取消','P95',20,'ms', v => v.pooled.cancel.p95]
+  ]
+  $('metrics').innerHTML = definitions.map(([name,rule,goal,unit,get]) =>
+    '<div><h3>'+name+'</h3><small>'+rule+' ≤ '+goal+' '+unit+'</small>'+
+    Object.entries(names).map(([id,title]) => {
+      const v = get(variants[id])
+      return '<div class="metric '+id+'"><span>'+title+'</span><b>'+fmt(v)+'</b><em>'+
+        (v > goal ? '超标' : '<span class="ok">达标</span>')+'</em></div>'
+    }).join('')+'</div>').join('')
+  const a = variants.stock.pooled.editorMs.median
+  const b = variants.parallel.pooled.editorMs.median
+  $('difference').textContent = '实验包的可输入中位数'+(a === b ? '与常规包相同。' :
+    '比常规包'+(b < a ? '缩短 ' : '增加 ')+fmt(Math.abs(b-a))+' ms（'+fmt(Math.abs(b-a)/a*100)+'%）。')+
+    ' 逐次启动保留每轮首次运行，便于检查较慢样本。'
+}
+function traces(data) {
+  const variants = { stock:'原框架', serial:'串行预热文本服务', tsfWorker:'文本服务工作线程', gpuWorker:'GPU 工作线程' }
+  table('traces',['诊断方案','样本','可输入','设备初始化','文本服务','窗口激活','窗口定位'],
+    Object.entries(variants).map(([id,name]) => {
+      const t = data[id]
+      return [name,t.editor.n,...['editor','device','tsf','activation','placement'].map(k => fmt(t[k]?.median))]
+    }))
+}
+const launches = v => v.rounds.flatMap((round,i) => round.launches.map((s,j) => ({...s, id:(i+1)+' / '+(j+1)})))
+function benchmark(v, scale) {
+  const list = launches(v)
+  $('launchCount').textContent = v.rounds.length+' 轮 · '+list.length+' 个新进程 · 虚线为 800 ms 参考线'
+  const bar = value => '<div style="--goal:'+800/scale*100+'%"><i class="'+(value > 800 ? 'slow' : '')+'" style="width:'+value/scale*100+'%"></i></div>'
+  table('launches',['轮 / 次','首帧','可输入','可输入耗时','可查询','含驱动'],
+    list.map(s => [s.id,fmt(s.frameMs),label(s.editorMs,800),bar(s.editorMs),fmt(s.readyMs),fmt(s.driverMs)]))
+  $('launches').querySelectorAll('tr').forEach(row => row.cells[3].className = 'rail')
+  const frame = v.first?.frame
+  $('device').textContent = frame ? frame.gpu.device+' · '+Math.round(frame.scale*100)+'% 缩放。另一次桌面验收启动的可输入耗时为 '+
+    fmt(v.first.editorMs)+' ms，未并入正式基准。' : ''
+  const keys = {frameMs:'首帧',editorMs:'可输入',readyMs:'可查询',driverMs:'启动含驱动',query:'热查询',queryDriver:'查询含驱动',
+    cancel:'取消',cancelHttp:'HTTP 断开',cancelDriver:'取消含驱动'}
+  table('timings',['指标','样本','中位数','P95','最大值'],Object.entries(keys).map(([k,name])=>[name,...statistics(v.pooled[k])]))
+  $('tails').textContent = v.cancelTail ? '正式基准中有 '+v.cancelTail.length+' / '+v.pooled.cancel.n+' 次取消超过 20 ms。' : ''
+  table('memory',['轮','空闲秒数','工作集','私有提交','专用显存','共享显存'],
+    memory(v).map((m,i) => [i+1,fmt(v.rounds[i].idleMs/1000),label(m.workingSet,150),fmt(m.private),fmt(m.dedicatedGpu),fmt(m.sharedGpu)]))
+  table('rounds',['轮','可输入中位数','查询 P95','取消 P95'],
+    v.rounds.map(({ms},i) => [i+1,label(ms.editorMs.median,800),label(ms.query.p95,25),label(ms.cancel.p95,20)]))
+}
+function stress({groups,cancellations}, max) {
+  const rows = cancellations.map((s,i) => ({...s,index:i+1}))
+  table('groups',['取消时机','样本','中位数','P95','最大值','超过 20 ms','已绘制加载帧'],
+    Object.entries(groupNames).map(([id,name]) => {
+      const g = groups[id]
+      return [name,...statistics(g),g.over20,rows.filter(r => r.group === id && r.timeline.loadingRendered).length]
+    }))
+  $('stressInfo').textContent = '共 '+rows.length+' 次，'+rows.filter(s => s.ms > 20).length+
+    ' 次超过 20 ms。虚线标出 20 ms，橙柱标出超时样本。选择柱条或按左右键查看读数。'
+  function draw() {
+    const set = rows.filter(s => ($('group').value === 'all' || $('group').value === s.group) && (!$('over').checked || s.ms > 20))
+    const ranked = [...set].sort((a,b) => b.ms-a.ms)
+    const plot = $('plot')
+    $('shown').textContent = '显示 '+set.length+' / '+rows.length+' 次'
+    plot.hidden = !set.length
+    $('samples').parentElement.hidden = !set.length
+    if (!set.length) {
+      plot.replaceChildren()
+      $('samples').replaceChildren()
+      $('reading').textContent = '所选条件下没有样本。'
+      return
+    }
+    const rendered = r => r.timeline.loadingRendered ? '是' : '否'
+    table('samples',['序号','取消时机','触发前','加载帧','界面恢复','HTTP 断开','取消','含驱动'],
+      ranked.map(r => [r.index,groupNames[r.group],fmt(r.elapsed),rendered(r),fmt(r.ui),fmt(r.http),label(r.ms,20),fmt(r.driver)]))
+    const rule = v => '<div class="rule '+(v === 20 ? 'goal' : '')+'" style="bottom:'+100*v/max+'%"><span>'+v+'</span></div>'
+    const title = r => '第 '+r.index+' 次 · '+groupNames[r.group]+' · 取消 '+fmt(r.ms)+' ms'
+    plot.innerHTML = rule(0)+rule(20)+rule(max)+set.map((r,i) =>
+      '<button aria-label="'+title(r)+'" title="'+title(r)+'"><i class="'+(r.ms > 20 ? 'slow' : '')+'" style="height:'+100*r.ms/max+'%"></i>'+
+        (i%Math.ceil(set.length/10) === 0 ? '<span>'+r.index+'</span>' : '')+'</button>').join('')
+    const buttons = plot.querySelectorAll('button')
+    function select(index) {
+      buttons.forEach((button,i) => {
+        button.setAttribute('aria-pressed',String(index === i))
+        button.tabIndex = index === i ? 0 : -1
+      })
+      const r = set[index]
+      $('reading').innerHTML = '<b>'+title(r)+'</b><p>触发前 '+fmt(r.elapsed)+' ms　已绘制加载帧 '+rendered(r)+
+        '　界面恢复 '+fmt(r.ui)+' ms　HTTP 断开 '+fmt(r.http)+' ms　含驱动 '+fmt(r.driver)+' ms</p>'
+    }
+    buttons.forEach((button,i) => {
+      button.onclick = () => select(i)
+      button.onkeydown = e => {
+        if (!['ArrowLeft','ArrowRight'].includes(e.key)) return
+        e.preventDefault()
+        const next = (i+(e.key === 'ArrowLeft' ? -1 : 1)+set.length)%set.length
+        select(next)
+        buttons[next].focus()
+      }
+    })
+    select(set.indexOf(ranked[0]))
+  }
+  $('group').onchange = $('over').onchange = draw
+  draw()
+}
+function gallery(mode, captures) {
+  const labels = {'orders-light-1366x768':'订单查询','orders-dark-1536x864':'深色工作台','orders-dark-1093x614':'深色窄屏',
+    'orders-light-911x512':'紧凑布局','orders-light-670x470':'窄窗','document':'展开文档','json':'JSON 响应',
+    'fields-drawer':'字段抽屉','field-search':'字段搜索','empty':'空结果','loading':'等待结果','cancelled':'已停止',
+    'denied':'模拟 403','10000-middle':'模拟第 5,000 行','10000-end':'模拟第 10,000 行','chinese-text':'中文字符投递',
+    'preedit':'模拟中文预编辑','composed':'模拟组合文本提交','split':'分栏拖动'}
+  const list = captures.filter(c => /^gp-[\w-]+\.png$/.test(c.file))
+  $('shots').hidden = !list.length
+  if (!list.length) return
+  const menu = $('gallery')
+  const target = menu.value || 'gp-orders-light-1366x768.png'
+  menu.replaceChildren(...list.map(c => new Option(labels[c.file.slice(3,-4)] || c.file,c.file)))
+  function show(index) {
+    const i = (index+list.length)%list.length
+    const c = list[i]
+    menu.selectedIndex = i
+    $('screen').alt = names[mode]+' · '+menu.options[i].text
+    $('screen').src = $('picture').href = mode+'/desktop/'+c.file
+    $('pixels').textContent = (i+1)+' / '+list.length+'　'+$('screen').alt+'　'+c.pixels.join(' × ')+' px'
+  }
+  $('prev').onclick = () => show(menu.selectedIndex-1)
+  $('next').onclick = () => show(menu.selectedIndex+1)
+  menu.onchange = () => show(menu.selectedIndex)
+  show(Math.max(0,list.findIndex(c => c.file === target)))
+}
+function packages(mode, entries) {
+  const dir = mode === 'stock' ? '../' : '../parallel/'
+  $('packageTitle').textContent = mode === 'stock' ? '常规包 · Windows x64' : '实验包 · 含 GPUI 框架补丁，仅供验证'
+  $('packages').innerHTML = entries.filter(e => /^[\w.-]+\.(zip|exe)$/i.test(e.name) && /^[a-f0-9]{64}$/i.test(e.sha256)).map(e =>
+    '<div class="file"><a download href="'+dir+e.name+'">'+e.name+'</a>　'+fmt(e.bytes/1048576)+' MiB<code>SHA-256　'+e.sha256+'</code></div>').join('')
+}
+function init({variants,traces:diagnostics,oldUndo}) {
+  overview(variants)
+  traces(diagnostics)
+  const startupScale = Math.max(800,...Object.values(variants).flatMap(v => launches(v).map(s => s.editorMs))) * 1.04
+  const stressScale = Math.ceil(Math.max(25,...Object.values(variants).flatMap(v => v.stress.cancellations.map(s => s.ms))) * 1.1/5)*5
+  const buttons = document.querySelectorAll('button[data-mode]')
+  function render(mode) {
+    document.body.dataset.variant = mode
+    buttons.forEach(button => button.setAttribute('aria-pressed',String(mode === button.dataset.mode)))
+    const v = variants[mode]
+    $('caption').textContent = mode === 'stock' ? '正在查看常规包明细' : '正在查看实验包明细 · 包含 GPUI 框架补丁'
+    benchmark(v,startupScale)
+    stress(v.stress,stressScale)
+    const outcome = u => u.passed ? '通过' : '未通过'
+    const result = d => '查询成功后'+outcome(d.success)+'，Esc 取消后'+outcome(d.cancelled)
+    $('undo').textContent = oldUndo && v.desktop.undo ?
+      '加载前后验证 Ctrl+Z 与 Ctrl+Y。上轮版本在'+result(oldUndo)+'。本轮'+names[mode]+'在'+result(v.desktop.undo)+'。' : ''
+    gallery(mode,v.desktop.captures)
+    packages(mode,v.packages)
+  }
+  buttons.forEach(button => button.onclick = () => render(button.dataset.mode))
+  render('stock')
+  $('report').hidden = false
+  $('notice').hidden = true
+}
+if (window.startup) init(window.startup)
+</script>
+</body>
+</html>
