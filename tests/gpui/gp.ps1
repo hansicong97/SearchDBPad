@@ -10,7 +10,7 @@ param(
   [ValidateSet('Smoke','Benchmark','Desktop','Compare','Loaded','Trace','Stress','Input','InputCheck')][string]$Mode = 'Smoke',
   [string]$Distribution = 'D:\softwarePV\elasticsearch\elasticsearch-8.6.1',
   [ValidateRange(1024,64000)][int]$Port = 19325,
-  [string]$Executable = "$PSScriptRoot\..\..\.orca\gpui-startup\searchdbpad-gpui-probe.exe"
+  [string]$Executable = "$PSScriptRoot\..\..\.orca\gpui-cancel\searchdbpad-gpui-probe.exe"
 )
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path

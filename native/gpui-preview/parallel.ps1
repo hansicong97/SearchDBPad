@@ -8,7 +8,7 @@ $archive = @(Get-Item "$env:CARGO_HOME\registry\cache\*\$crate.crate")
 if ($archive.Count -ne 1 -or (Get-FileHash -LiteralPath $archive[0]).Hash -ne $sha) {
     throw 'Expected exactly the pinned GPUI 0.3.0 Windows archive'
 }
-$dir = New-Item -ItemType Directory -Path "$RootPath\.orca\gpui-startup\build-$([guid]::NewGuid().ToString('N'))"
+$dir = New-Item -ItemType Directory -Path "$RootPath\.orca\gpui-cancel\build-$([guid]::NewGuid().ToString('N'))"
 tar.exe -xzf $archive[0].FullName -C $dir.FullName
 if ($LASTEXITCODE) { throw 'Could not extract GPUI Windows sources' }
 function Update-PreviewAnchor([string]$File, [string]$Before, [string]$After) {

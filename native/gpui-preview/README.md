@@ -4,7 +4,7 @@
 
 ## 试用
 
-从仓库根目录的 `release/gpui-startup/` 双击 `searchdbpad-gpui.exe`，或将同目录的 ZIP 解压到新目录运行。此目录是 `0.5.0-preview.5` 常规包，采用上游 GPUI。子目录 `parallel/` 的同名实验包改变了框架初始化顺序，用于[启动与输入对照](../../docs/releases/2026-12-23-gpui-startup.md)，请分目录解压。前两版仍保留在 `release/gpui-preview/` 和 `release/gpui-latency/`。包未签名，单文件，无需 WebView2、Node、Rust 或额外的着色器文件。需要有可用的 Windows D3D11、DirectWrite 与系统 DLL。本机实际测试为 Windows x64、125% 缩放。尚未验证干净机。
+从仓库根目录的 `release/gpui-cancel/` 双击 `searchdbpad-gpui.exe`，或将同目录的 ZIP 解压到新目录运行。此目录是 `0.5.0-preview.6` 常规包，采用上游 GPUI。子目录 `parallel/` 的同名实验包改变了框架初始化顺序，用于[启动与输入对照](../../docs/releases/2026-12-23-gpui-startup.md)，请分目录解压。前几版仍保留在 `release/gpui-preview/`、`release/gpui-latency/` 和 `release/gpui-startup/`。包未签名，单文件，无需 WebView2、Node、Rust 或额外的着色器文件。需要有可用的 Windows D3D11、DirectWrite 与系统 DLL。本机实际测试为 Windows x64、125% 缩放。尚未验证干净机。
 
 1. 选择引擎。点击左栏引擎名称依次切换 Elasticsearch、OpenSearch 和 Solr。输入地址并连接，Solr 基址包括 `/solr`。HTTP 仅限回环，远程使用受信 HTTPS。可选 Basic。使用测试账号，连接及凭据仅在进程内使用。未迁移、读取或保存旧客户端数据。
 2. 选择一个具体索引、Collection 或 Core。点击连接行折叠资源树。按 **Alt+F** 搜索字段路径或类型，点击字段插入光标处。再次选择目标可重读字段。读取失败仍可手写。
@@ -42,6 +42,16 @@ pwsh -NoProfile -File native/gpui-preview/windows.ps1 -ParallelStartup -Package
 
 - [Zed 的 Windows 构建说明](https://zed.dev/docs/development/windows)涵盖整个编辑器，列有 MSVC、SDK、CMake 等。本机常规目录没有找到 VS 或 SDK，PATH 中没有 fxc。直接发布构建停在 `gpui_renderer_d3d11 0.3.0/build.rs` 的 `Failed to find the Windows SDK`。该 crate 支持 `GPUI_FXC_PATH` 或 `GPUI_SHADERS_DIR`。脚本读取锁定 crate 自带 HLSL，通过 [D3DCompile](https://learn.microsoft.com/en-us/windows/win32/api/d3dcompiler/nf-d3dcompiler-d3dcompile) 和系统 D3DCompiler_47.dll 编译 8 组顶点与像素着色器，使用对应入口、vs_4_1 / ps_4_1 和 O3，检查 16 份 DXBC。通过后者传给官方构建脚本。无需替换框架代码或修改系统设置。
 - 另有配置好的 Windows MSVC、SDK 和 fxc 环境时，可在本目录直接执行 `cargo build --release --locked`，由上游负责着色器。该路径未在本机验收。
-- [windows.ps1](windows.ps1) 运行 fmt、check、test、Clippy 和两次 release 构建。默认构建不包含 `probe.rs` 和 `composition.rs`，ZIP 只允许一个 EXE，回读解压流校验 SHA-256。`--features probe` 仅用于本机自动化，产物位于 `.orca/gpui-startup/searchdbpad-gpui-probe.exe`，实验版位于其同级的 `parallel/` 目录。测试版会记录合成查询和结果，勿用于真实业务数据。试用包没有该文件指令通道。
+- [windows.ps1](windows.ps1) 运行 fmt、check、test、Clippy 和两次 release 构建。默认构建不包含 `probe.rs` 和 `composition.rs`，ZIP 只允许一个 EXE，回读解压流校验 SHA-256。`--features probe` 仅用于本机自动化，产物位于 `.orca/gpui-cancel/searchdbpad-gpui-probe.exe`，实验版位于其同级的 `parallel/` 目录。测试版会记录合成查询和结果，勿用于真实业务数据。试用包没有该文件指令通道。
 - 仅实验版通过 [parallel.ps1](parallel.ps1) 校验原始归档和补丁位置，在项目临时目录把 [parallel.rs](parallel.rs) 加入 Windows 平台实现。只对首次设备初始化启用工作线程，UI 线程同时准备文本服务。若特定驱动或输入法异常，关闭后运行常规包。也可仅对实验进程设置 `SDBP_GP_SERIAL_DEVICE=1` 以跳过这两项改动。不要在测量时设置此项。
-- [复测脚本](../../tests/gpui/) 与[本轮报告](../../docs/releases/2026-12-23-gpui-startup.md)列明各项验收边界。更新 GPUI Kit 时需核对 `theme/mono_font.rs` 的默认等宽字体和缺失字体探测名，再验证预热是否仍有收益。
+- [复测脚本](../../tests/gpui/) 与[本轮取消和重跑报告](../../docs/releases/2026-12-23-gpui-cancel.md)列明各项验收边界。更新 GPUI Kit 时需核对 `theme/mono_font.rs` 的默认等宽字体和缺失字体探测名，再验证预热是否仍有收益。
+
+## 本轮复测
+
+构建两个版本后，在仓库根目录运行 `pwsh -NoProfile -File tests/gpui/startup.ps1 -Set Cancellation`。需要本机 Elasticsearch 8.6.1 安装目录与 Node 22，使用独立的回环测试节点。仅复测并行版取消可运行以下命令。
+
+```powershell
+pwsh -NoProfile -File tests/gpui/gp.ps1 -Mode Stress -Executable .orca/gpui-cancel/parallel/searchdbpad-gpui-probe.exe
+```
+
+每次停止只登记一次。后台任务真正结束后，任务回调和绘制前检查中先到的一方恢复编辑器。连续按停止、立即重跑时，旧回调不能接管新查询。脚本核对客户端断开和界面恢复，不推断服务器任务终止。旧版 `-Set All`、`RegularUI` 和 `Compare` 仍使用上轮路径。

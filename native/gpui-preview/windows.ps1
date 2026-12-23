@@ -34,13 +34,13 @@ try {
     }
     $exe="$env:CARGO_TARGET_DIR\release\searchdbpad-gpui.exe"
     Invoke-PreviewCargo build --release --features probe --locked --offline
-    $probes = New-Item -ItemType Directory -Force -Path "$root\.orca\gpui-startup$suffix"
+    $probes = New-Item -ItemType Directory -Force -Path "$root\.orca\gpui-cancel$suffix"
     Copy-Item -LiteralPath $exe -Destination "$probes\searchdbpad-gpui-probe.exe"
     Invoke-PreviewCargo build --release --locked --offline
     if ($Package) {
-        $out=New-Item -ItemType Directory -Force -Path "$root\release\gpui-startup$suffix"
+        $out=New-Item -ItemType Directory -Force -Path "$root\release\gpui-cancel$suffix"
         $binary="$out\searchdbpad-gpui.exe"
-        $zip="$out\SearchDBPad-GPUI-0.5.0-preview.5-x64.zip"
+        $zip="$out\SearchDBPad-GPUI-0.5.0-preview.6-x64.zip"
         Copy-Item -LiteralPath $exe -Destination $binary
         Compress-Archive -LiteralPath $binary -DestinationPath $zip -Force
         $archive=[IO.Compression.ZipFile]::OpenRead($zip)

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' file:">
+<title>SearchDBPad · 取消与重跑</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f6;color:#173540;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#12343d;color:white}main,header>div{max-width:1160px;margin:auto;padding:22px 4vw}header>div,.line,nav{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header b{font-size:20px}header span{color:#8ee0d4}header a{color:white;margin-left:auto}a{color:#006f71;text-underline-offset:3px}
+h1{font-size:clamp(26px,3vw,36px);margin:12px 0 4px}h2{font-size:20px;margin:0 0 6px}p{margin:5px 0 16px;color:#4b646f}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}section,.card{background:white;border:1px solid #d5e0df;border-radius:12px;padding:20px;margin-top:18px}
+.card{padding:16px 18px;margin-top:6px}.card b{font-size:clamp(18px,2.1vw,28px);display:block}.card small{color:#546975}
+.good{color:#007265}.slow{color:#bd460f}.line{justify-content:space-between}nav{margin-top:10px;font-size:14px}button,select{font:inherit;font-size:14px;border:1px solid #b8caca;border-radius:6px;padding:6px 10px;color:inherit;background:white;cursor:pointer}
+button[aria-pressed=true]{color:white;background:#006963;border-color:#006963}button:hover,select:hover{border-color:#006963}button:focus-visible,select:focus-visible{outline:3px solid #37aba6;outline-offset:2px}
+.wrap{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}th,td{padding:9px 12px;border-bottom:1px solid #e3eaea}th{color:#536a74;background:#f2f6f6}th:first-child,td:first-child{text-align:left}
+#bars{display:grid;gap:10px;margin-top:16px}.bar{display:grid;grid-template-columns:125px 1fr 90px;gap:8px;align-items:center;font-size:14px}.bar b{text-align:right}.track{height:14px;background:#edf3f4;border-radius:3px;position:relative}.track i{display:block;height:100%;border-radius:3px;background:#008577}.track i.miss{background:#db672e}
+.track:after{content:"";position:absolute;top:-3px;height:20px;left:var(--limit);border-left:2px dashed #203f49}
+.note{font-size:13px;margin-top:12px}.note:last-child{margin-bottom:0}#shot{width:100%;display:block;margin-top:14px;border:1px solid #d9e4e3;border-radius:4px}footer{padding:20px 0;color:#566e76}
+@media(max-width:790px){.cards{grid-template-columns:1fr 1fr}.bar{grid-template-columns:92px 1fr 74px;font-size:12px}section,.card{padding:13px}.cards{gap:7px}select{max-width:100%}nav{gap:6px}header a{margin:0}}
+</style></head>
+<body>
+<header><div><b>SearchDBPad</b><span>GPUI · preview.6</span><a href="summary.json">原始汇总 ↗</a></div></header>
+<main>
+<h1>取消后，多久能再次查询？</h1>
+<p>Windows x64 · Elasticsearch 8.6.1 隔离节点 · 合成数据 · 每次取客户端 HTTP 断开与界面恢复的较晚时间。</p>
+<div class="cards" id="top"></div>
+<section>
+<div class="line"><h2>取消 P95 对照</h2><select id="group" aria-label="取消时机"><option value="total">全部时机</option><option value="immediate">响应到达后立即停止</option><option value="threshold">加载临界点停止</option><option value="loaded">加载后按 Esc</option></select></div>
+<p>虚线标出 20 ms 目标。历史数据与本轮旧版复测分开列出。新版合并值按原始样本重新排序。</p>
+<div id="bars"></div><p id="why" class="note"></p>
+<div class="wrap"><table><thead><tr><th>构建及样本</th><th>次数</th><th>中位数</th><th>P95</th><th>最慢</th><th>超过 20 ms</th><th>HTTP P95</th><th>含驱动 P95</th></tr></thead><tbody id="matrix"></tbody></table></div>
+<p class="note">时间单位为 ms。常规版使用原版框架，并行版带启动补丁。三批合并只统计本轮并行版压力测试，不含常规版、预热和启动基准。</p>
+</section>
+<section>
+<div class="line"><h2>逐次取消</h2><select id="run" aria-label="样本来源"></select></div>
+<nav><button id="all" aria-pressed="true">全部</button><button id="tail" aria-pressed="false">仅超过 20 ms</button><span id="count"></span></nav>
+<p class="note">按耗时从长到短排列，跟随上方时机筛选。收尾列标记通过哪条回调确认后台任务结束。旧版未记录回调来源。</p>
+<div class="wrap" style="max-height:380px"><table><thead><tr><th>序号</th><th>时机</th><th>收尾</th><th>后台完成</th><th>界面处理</th><th>开始绘制</th><th>下一帧</th><th>HTTP</th><th>取消</th></tr></thead><tbody id="detail"></tbody></table></div>
+<p class="note">列值从停止操作开始累计。代理收到 ES 响应后暂停回传，因此本次没有验证服务器任务终止。</p>
+</section>
+<section>
+<div class="line"><h2>并行版桌面验收</h2><select id="gallery" aria-label="桌面截图"></select></div>
+<p>查询成功或取消后可撤销、重做。重复停止并立即重跑，检查新查询只返回预期的空结果。中文预编辑、万行和权限拒绝使用模拟输入或响应。</p>
+<a id="open"><img id="shot" alt="订单查询"></a>
+</section>
+<footer><nav><a href="raw/benchmark.json">基准原始数据</a><a href="raw/desktop.json">桌面记录</a><a href="../SearchDBPad-GPUI-0.5.0-preview.6-x64.zip">常规版 ZIP</a><a href="../parallel/SearchDBPad-GPUI-0.5.0-preview.6-x64.zip">并行实验版 ZIP</a></nav></footer>
+</main>
+<script>
+const data = __SDBP_DATA__
+const el = id => document.getElementById(id)
+const fmt = v => Number.isFinite(v) ? v.toFixed(2) : '—'
+const labels = {immediate:'立即',threshold:'临界点',loaded:'加载后'}
+const kind = ms => ms > 20 ? 'slow' : 'good'
+const cell = v => '<td>'+v+'</td>'
+const tr = cells => '<tr>'+cells.map(cell).join('')+'</tr>'
+const stat = v => el('group').value === 'total' ? v.total : v.groups[el('group').value]
+const combined = data.pooled.total
+const frame = combined.via.frame || 0
+el('top').innerHTML = [
+ ['取消 P95',fmt(combined.p95)+' ms','并行版 '+combined.n+' 次压测'],
+ ['超过 20 ms',combined.over20+' 次','最长 '+fmt(combined.max)+' ms'],
+ ['绘制前收尾',frame+' 次','其余 '+(combined.n-frame)+' 次由任务回调处理'],
+ ['编辑器可输入',fmt(data.editor)+' ms','5 次新进程启动中位数']
+].map(([title,value,hint])=>'<div class="card">'+title+'<b>'+value+'</b><small>'+hint+'</small></div>').join('')
+const list = data.list
+el('run').replaceChildren(...list.map(({title},i)=>new Option(title,i)))
+el('run').selectedIndex = 2
+let tail = false
+function draw(){
+ const rows = list.map(v => [v.title,stat(v)])
+ rows.splice(2,0,['新版并行合并',stat(data.pooled)])
+ const max = Math.max(25,...rows.map(([,s])=>s.p95))*1.05
+ el('bars').innerHTML=rows.map(([name,s])=>'<div class="bar"><span>'+name+'</span><div class="track" style="--limit:'+2000/max+'%"><i class="'+(s.p95>20?'miss':'')+'" style="width:'+s.p95*100/max+'%"></i></div><b class="'+kind(s.p95)+'">'+fmt(s.p95)+' ms</b></div>').join('')
+ el('matrix').innerHTML=rows.map(([name,s])=>tr([name,s.n,fmt(s.median),fmt(s.p95),fmt(s.max),s.over20,fmt(s.http.p95),fmt(s.driver.p95)])).join('')
+ const s=stat(data.pooled)
+ el('why').textContent='所选时机下，新版并行样本共 '+s.n+' 次，其中 '+s.snapshotAtStop+' 次按下停止时已有只读副本。'
+ detail()
+}
+function detail(){
+ const set = list[el('run').selectedIndex].rows.filter(r => (el('group').value==='total'||r.group===el('group').value)&&(!tail||r.ms>20))
+ el('count').textContent='显示 '+set.length+' 条'
+ el('detail').innerHTML=set.sort((a,b)=>b.ms-a.ms).map(r=>tr([r.index,labels[r.group],({frame:'绘制前',join:'任务回调'})[r.timeline.via]||'—',fmt(r.timeline.worker),fmt(r.timeline.settled),fmt(r.timeline.render),fmt(r.ui),fmt(r.http),'<b class="'+kind(r.ms)+'">'+fmt(r.ms)+'</b>'])).join('')
+}
+function filter(value){
+ tail=value
+ el('all').setAttribute('aria-pressed',String(!tail))
+ el('tail').setAttribute('aria-pressed',String(tail))
+ detail()
+}
+el('group').onchange=draw
+el('run').onchange=detail
+el('all').onclick=()=>filter(false)
+el('tail').onclick=()=>filter(true)
+el('gallery').replaceChildren(...data.shots.map(file=>new Option(file.slice(3,-4),file)))
+el('gallery').onchange=()=>{el('open').href=el('shot').src='desktop/'+el('gallery').value;el('shot').alt=el('gallery').selectedOptions[0].text}
+el('gallery').value='gp-orders-light-1366x768.png'
+el('gallery').onchange()
+draw()
+</script>
+</body></html>

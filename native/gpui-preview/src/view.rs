@@ -195,11 +195,9 @@ impl Workbench {
                             "Ctrl+Enter"
                         }))
                     })
-                    .on_click(
-                        cx.listener(
-                            move |s, _, w, cx| if busy { s.stop(cx) } else { s.run(w, cx) },
-                        ),
-                    ),
+                    .on_click(cx.listener(
+                        move |s, _, w, cx| if busy { s.stop(w, cx) } else { s.run(w, cx) },
+                    )),
             )
             .child(
                 p.button("theme")
@@ -483,7 +481,7 @@ impl Workbench {
         let Some(job) = self.pending.as_mut() else {
             return;
         };
-        if job.snapshot.is_some() || self.editor.read(cx).is_composing() {
+        if job.stopped || job.snapshot.is_some() || self.editor.read(cx).is_composing() {
             return;
         }
         let source = self.editor.read(cx);
@@ -620,7 +618,7 @@ impl Workbench {
             }
             "escape" | "." if key.key == "escape" || key.modifiers.control => {
                 if self.pending.is_some() {
-                    self.stop(cx)
+                    self.stop(w, cx)
                 } else {
                     self.layout.drawer = false;
                     self.editor.update(cx, |e, cx| e.focus(w, cx));

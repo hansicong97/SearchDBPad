@@ -149,6 +149,32 @@ module.exports = async ({ pid, send, wait, dir, sleep, searches, hold, deny, sim
   await snap('gp-cancelled')
   passed('GPUI Escape while proxy held ES response, cancelled UI and observed client disconnect')
 
+  // Issue the next query immediately after the terminal frame. Do not wait
+  // for the proxy's disconnect first. A late completion must never win.
+  report.reruns = []
+  for (const waitLoading of [false, true, false, true]) {
+    const initial = await ui()
+    const before = searches()
+    const held = hold()
+    send({ action: 'run', body: orderBody, waitLoading })
+    assert.equal((await held.arrived).status, 200)
+    if (waitLoading) assert.equal((await wait('loading')).readonly, true)
+    const sent = send({ action: 'cancel' })
+    send({ action: 'cancel' })
+    const terminal = await wait('cancelled')
+    const next = send({ action: 'run', body: '{"query":{"match_none":{}}}' })
+    const [result, closed] = await Promise.all([wait('success'), held.closed])
+    const final = await ui()
+    assert.ok(closed >= sent)
+    assert.deepEqual([result.total, result.hits, final.state], [0, [], 'success'])
+    assert.equal(final.sequence, initial.sequence + 2)
+    assert.equal(searches(), before + 2)
+    report.reruns.push({ waitLoading, sent, stopped: terminal.at, closed, next,
+      end: result.at, sequence: final.sequence, via: terminal.timeline.via })
+  }
+  await ui('edit', orderBody)
+  passed('Repeated stop and immediate rerun returns only the new result, before and after loading')
+
   const countBeforeEdit = searches()
   const edit = '{ "query": { "match_none": {} } }'
   send({ action: 'run', editBeforeFrame: edit })

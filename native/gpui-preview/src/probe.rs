@@ -29,6 +29,8 @@ struct Timing {
     worker: Option<Instant>,
     settled: Instant,
     loading_rendered: bool,
+    snapshot_at_stop: bool,
+    via: &'static str,
 }
 fn now() -> f64 {
     SystemTime::now()
@@ -102,18 +104,15 @@ impl Probe {
     }
 }
 impl Workbench {
-    pub(super) fn sample(
-        &mut self,
-        start: Instant,
-        worker: Option<Instant>,
-        loading_rendered: bool,
-    ) {
+    pub(super) fn sample(&mut self, job: &super::Active, via: &'static str) {
         if let Some(probe) = self.probe.as_mut().filter(|p| !p.manual_input) {
             probe.action = Some(Timing {
-                start,
-                worker,
+                start: job.start,
+                worker: job.finished.get().copied(),
                 settled: Instant::now(),
-                loading_rendered,
+                loading_rendered: job.snapshot.is_some(),
+                snapshot_at_stop: job.snapshot_at_stop,
+                via,
             })
         }
     }
@@ -174,6 +173,8 @@ impl Workbench {
             worker,
             settled,
             loading_rendered,
+            snapshot_at_stop,
+            via,
         }) = probe.action.take()
         {
             let rendered = Instant::now();
@@ -197,7 +198,8 @@ impl Workbench {
                 result["timeline"]=json!({
                     "worker":worker.filter(|t| *t>=start).map(since_start),
                     "settled":since_start(settled),"render":since_start(rendered),
-                    "active":active,"visible":visible,"refreshMs":refresh,"loadingRendered":loading_rendered
+                    "active":active,"visible":visible,"refreshMs":refresh,"loadingRendered":loading_rendered,
+                    "snapshotAtStop":snapshot_at_stop,"via":via
                 });
                 s.probe.as_mut().unwrap().send(result,at)
             });
@@ -244,7 +246,7 @@ impl Workbench {
                     }
                 }
             }
-            Some("cancel") => self.stop(cx),
+            Some("cancel") => self.stop(w, cx),
             Some("ui") => {
                 match v["op"].as_str() {
                     Some(op @ ("preedit" | "commit")) => self.compose(op, text, index, w, cx),

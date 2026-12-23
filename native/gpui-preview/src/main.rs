@@ -28,11 +28,33 @@ enum Status {
     Error(String),
 }
 struct Active {
+    sequence: u64,
     message: String,
     abort: tokio::task::AbortHandle,
     start: Instant,
     stopped: bool,
     snapshot: Option<Entity<EditorState>>,
+    #[cfg(feature = "probe")]
+    finished: Arc<std::sync::OnceLock<Instant>>,
+    #[cfg(feature = "probe")]
+    snapshot_at_stop: bool,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Completion {
+    Join,
+    BeforeDraw,
+}
+
+impl Active {
+    // Both callbacks run on the UI thread. Only one can consume this request.
+    // A delayed join or frame callback must leave any newer query alone.
+    fn take_completed(slot: &mut Option<Self>, sequence: u64, via: Completion) -> Option<Self> {
+        slot.take_if(|p| {
+            p.sequence == sequence
+                && (via == Completion::Join || (p.stopped && p.abort.is_finished()))
+        })
+    }
 }
 
 struct Workbench {
@@ -202,7 +224,6 @@ impl Workbench {
             let reply = job.await.unwrap_or(Err(Value::Null));
             let _ = this.update_in(cx, |s, w, cx| {
                 done(s, reply, w, cx);
-                cx.notify()
             });
         })
         .detach();
@@ -273,6 +294,7 @@ impl Workbench {
                         s.form = true;
                     }
                 }
+                cx.notify();
             },
         );
         cx.notify()
@@ -310,6 +332,7 @@ impl Workbench {
                 }
                 #[cfg(feature = "probe")]
                 s.on_schema(_w, _cx);
+                _cx.notify();
             },
         );
         cx.notify();
@@ -358,6 +381,7 @@ impl Workbench {
         }
         let start = Instant::now();
         self.sequence += 1;
+        let sequence = self.sequence;
         let id = self.connection["connectionId"].as_str().unwrap_or_default();
         let submitted = self.editor.read(cx).value();
         let (body, message) = match request(
@@ -388,27 +412,26 @@ impl Workbench {
             reply
         });
         self.pending = Some(Active {
+            sequence,
             message,
             abort: job.abort_handle(),
             start,
             stopped: false,
             snapshot: None,
+            #[cfg(feature = "probe")]
+            finished,
+            #[cfg(feature = "probe")]
+            snapshot_at_stop: false,
         });
-        self.complete(job, w, cx, move |s, result, _w, _cx| {
-            let Some(active) = s.pending.take() else {
+        self.complete(job, w, cx, move |s, result, w, cx| {
+            let Some(active) = Active::take_completed(&mut s.pending, sequence, Completion::Join)
+            else {
                 return;
             };
-            if active
-                .snapshot
-                .as_ref()
-                .is_some_and(|e| e.focus_handle(_cx).is_focused(_w))
-            {
-                s.editor.update(_cx, |e, cx| e.focus(_w, cx));
-            }
-            s.elapsed = active.start.elapsed().as_millis();
+            s.restore_editor(&active, w, cx);
             s.state = if active.stopped {
                 Status::Cancelled
-            } else if s.editor.read(_cx).value() != submitted {
+            } else if s.editor.read(cx).value() != submitted {
                 Status::Error("查询内容已更改，已忽略旧结果".into())
             } else {
                 match result {
@@ -426,11 +449,8 @@ impl Workbench {
                 }
             };
             #[cfg(feature = "probe")]
-            s.sample(
-                active.start,
-                finished.get().copied(),
-                active.snapshot.is_some(),
-            );
+            s.sample(&active, "join");
+            cx.notify();
         });
         // Do not flash an empty grid for a fast reply. The request and Esc
         // take effect immediately. A redraw from any other source also sees
@@ -440,7 +460,6 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let sequence = self.sequence;
         let delay = cx
             .background_executor()
             .timer(std::time::Duration::from_millis(32));
@@ -454,12 +473,26 @@ impl Workbench {
         })
         .detach();
     }
-    fn stop(&mut self, _cx: &mut Context<Self>) {
+    fn restore_editor(&mut self, active: &Active, w: &mut Window, cx: &mut Context<Self>) {
+        if active
+            .snapshot
+            .as_ref()
+            .is_some_and(|e| e.focus_handle(cx).is_focused(w))
+        {
+            self.editor.update(cx, |e, cx| e.focus(w, cx));
+        }
+        self.elapsed = active.start.elapsed().as_millis();
+    }
+    fn stop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(pending) = self.pending.as_mut().filter(|a| !a.stopped) {
             pending.start = Instant::now();
             pending.stopped = true;
+            #[cfg(feature = "probe")]
+            {
+                pending.snapshot_at_stop = pending.snapshot.is_some();
+            }
             // Stop can precede the transport registering its request. Drop only
-            // this task in that race, then wait for JoinHandle before enabling Run.
+            // this task in that race, then wait for completion before enabling Run.
             if !self
                 .session
                 .cancel(&pending.message)
@@ -467,11 +500,24 @@ impl Workbench {
             {
                 pending.abort.abort();
             }
-            // Nothing visible changes until the task joins. Repainting the
-            // unchanged loading state here can block the terminal frame.
+            // A paint may already be queued before the executor delivers
+            // JoinHandle. Check once before drawing that frame, never spin.
+            let sequence = pending.sequence;
+            cx.on_next_frame(w, move |s, w, cx| {
+                let Some(active) =
+                    Active::take_completed(&mut s.pending, sequence, Completion::BeforeDraw)
+                else {
+                    return;
+                };
+                s.restore_editor(&active, w, cx);
+                s.state = Status::Cancelled;
+                #[cfg(feature = "probe")]
+                s.sample(&active, "frame");
+                cx.notify();
+            });
             #[cfg(feature = "probe")]
             if std::env::var_os("SDBP_GP_EAGER").is_some() {
-                _cx.notify();
+                cx.notify();
             }
         }
     }
@@ -489,6 +535,9 @@ impl Workbench {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+mod cancellation;
 
 fn main() {
     #[cfg(feature = "probe")]
