@@ -354,6 +354,7 @@ impl Workbench {
         let db = self.shelf.store.read();
         let sizes = db.geometry.normalized();
         let theme = db.theme as usize;
+        self.display = db.display;
         self.layout = Layout::from_geometry(sizes, theme);
         for space in &mut self.spaces {
             space.hide_left = sizes.hide_left && !space.form;

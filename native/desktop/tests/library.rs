@@ -557,3 +557,48 @@ fn anonymous_http_metadata_is_portable_but_approval_and_credentials_are_not() {
     assert!(!lib.profile(&imported).unwrap().remembered());
     assert!(lib.unlock(&imported).unwrap().is_none());
 }
+
+#[test]
+fn appearance_survives_round_trip_and_old_libraries() {
+    let mut db = Library::default();
+    let owner = profile(&mut db);
+    db.theme = Theme::Dark;
+    db.display = DisplaySettings {
+        density: 2,
+        types: false,
+        page: 100,
+        icons: true,
+    };
+    let mut raw = json!(db);
+    let read =
+        |value: &serde_json::Value| serde_json::from_value::<Library>(value.clone()).unwrap();
+    assert_eq!(read(&raw).display, db.display);
+    raw.as_object_mut().unwrap().remove("display");
+    assert_eq!(read(&raw).display, DisplaySettings::default());
+    assert_eq!(read(&raw).theme, Theme::Dark);
+    raw.as_object_mut().unwrap().remove("theme");
+    assert_eq!(read(&raw).theme, Theme::System);
+    raw["theme"] = json!("unknown");
+    raw["display"] = json!({"density": 3, "types": false, "icons": "true", "page": -1});
+    let recovered = read(&raw);
+    assert!(recovered.profile(&owner).is_ok());
+    assert_eq!(recovered.theme, Theme::System);
+    assert_eq!(
+        recovered.display,
+        DisplaySettings {
+            types: false,
+            ..Default::default()
+        }
+    );
+    raw["display"] = json!({"density": 0, "page": 20});
+    assert_eq!(
+        read(&raw).display,
+        DisplaySettings {
+            density: 0,
+            page: 20,
+            ..Default::default()
+        }
+    );
+    raw["display"] = json!(null);
+    assert_eq!(read(&raw).display, DisplaySettings::default());
+}

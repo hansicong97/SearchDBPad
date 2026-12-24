@@ -1,10 +1,10 @@
 # SearchDBPad Native · GPUI 客户端
 
-Windows x64 候选版 `0.5.0-rc.2` 由 Rust、GPUI 和 D3D11 构建。它复用 [V1 核心](../README.md)、[N2 会话及桌面能力](../transport/README.md) 与[原生桌面服务](../desktop/README.md)。[本轮验收](../../docs/releases/2026-12-24-gpui-rc2.md)单列真实服务、实际窗口、模拟、安装和性能对照。Windows 仅交付常规 GPUI。参见[V8 工作台](../../docs/plans/2026-12-24-v8-native.md)。
+Windows x64 正式版 `1.0.0` 由 Rust、GPUI 和 D3D11 构建。它复用 [V1 核心](../README.md)、[N2 会话及桌面能力](../transport/README.md) 与[原生桌面服务](../desktop/README.md)。[历史 RC 验收](../../docs/releases/2026-12-24-gpui-rc2.md)单列真实服务、实际窗口、模拟、安装和性能对照。Windows 仅交付常规 GPUI。参见[V8 工作台](../../docs/plans/2026-12-24-v8-native.md)。
 
 ## 试用与回退
 
-日常打包见 `release/windows/latest.json` 指向的批次目录。另有 `release/gpui-rc2/` 保留完整对照实验及原构建。优先解压 `SearchDBPad-GPUI-0.5.0-rc.2-x64.zip` 到新目录，运行其中唯一的 `searchdbpad-gpui.exe`。可用同目录的 `SHA256SUMS.txt` 核对散列。独立安装程序为 `SearchDBPad-Native-0.5.0-rc.2-x64-Setup.exe`。两个包都未签名。需要 Windows x64、D3D11、DirectWrite 和系统 DLL，无需安装 Node、Rust、WebView2 或搜索引擎。`release/gpui-rc2/parallel/` 只供测试并行启动补丁，单独解压。
+日常打包见 `release/windows/latest.json` 指向的批次目录。另有 `release/gpui-rc2/` 保留完整对照实验及原构建。优先解压 `SearchDBPad-GPUI-1.0.0-x64.zip` 到新目录，运行其中唯一的 `searchdbpad-gpui.exe`。可用同目录的 `SHA256SUMS.txt` 核对散列。独立安装程序为 `SearchDBPad-Native-1.0.0-x64-Setup.exe`。两个包都未签名。需要 Windows x64、D3D11、DirectWrite 和系统 DLL，无需安装 Node、Rust、WebView2 或搜索引擎。`release/gpui-rc2/parallel/` 只供测试并行启动补丁，单独解压。
 
 安装版和便携版共享当前 Windows 账户下的 `%LOCALAPPDATA%\SearchDBPad.Native`，不会扫描或转换 Electron、Tauri 的文件。旧版无法识别新版专有数据。切换程序前先完成或停止文件任务并保存工作。卸载保留原生库。服务端已提交的更改不随程序回退。
 

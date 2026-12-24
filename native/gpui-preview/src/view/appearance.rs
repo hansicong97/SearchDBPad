@@ -1,21 +1,4 @@
 use super::*;
-#[derive(Clone, Copy)]
-pub(crate) struct DisplaySettings {
-    pub density: usize,
-    pub types: bool,
-    pub page: u64,
-    pub icons: bool,
-}
-impl Default for DisplaySettings {
-    fn default() -> Self {
-        Self {
-            density: 1,
-            types: true,
-            page: 50,
-            icons: false,
-        }
-    }
-}
 impl Workbench {
     pub(super) fn settings_sheet(&self, p: Palette, cx: &Context<Self>) -> Div {
         let choice =
@@ -47,6 +30,7 @@ impl Workbench {
                             .child(*label)
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 set(s, index, w, cx);
+                                s.store_appearance(cx);
                                 cx.notify()
                             }))
                     }))
@@ -173,8 +157,16 @@ impl Workbench {
                             .child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(p.muted)
-                                    .child("除主题外仅本次生效"),
+                                    .text_color(if self.shelf.warning.is_empty() {
+                                        p.muted
+                                    } else {
+                                        p.danger
+                                    })
+                                    .child(if self.shelf.warning.is_empty() {
+                                        "自动保存到本机"
+                                    } else {
+                                        "未保存 · 请检查本机配置"
+                                    }),
                             )
                             .child(
                                 p.button("finish-settings")

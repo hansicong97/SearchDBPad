@@ -1,5 +1,5 @@
 mod appearance;
-pub(crate) use appearance::DisplaySettings;
+pub(crate) use searchdbpad_desktop::store::DisplaySettings;
 mod desk;
 pub(crate) use desk::Browse;
 use desk::*;

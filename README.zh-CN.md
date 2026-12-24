@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定版本，当前为 **0.5.0-rc.2**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
+SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定版本，当前为 **1.0.0**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
 
 目标引擎包括 Elasticsearch 6–9、OpenSearch 1/2、Solr 8/9。默认只读，支持匿名或 Basic。远程 Basic 使用 HTTPS。远程 HTTP 只允许匿名且须确认。Solr 地址需包含 /solr。见[兼容范围与历史证据](docs/COMPATIBILITY.md)。
 
@@ -14,6 +14,8 @@ SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 
 2. 选择资源后默认浏览 50 条。筛选与排序仅在当前浏览页使用，不记历史。工具栏保留「列」。
 3. 进入 DSL 或 Solr 参数页复制已应用请求，按 Ctrl+Enter 执行，Esc 停止。Ctrl+S 管理收藏与可选的连接历史。展开资源查看收藏。
 4. Alt+Home 返回首页。Ctrl+W 关闭当前标签。Alt+F 查看资源字段。F1 打开外观与帮助。AI 仅为预留入口。
+
+[正式版 1.0.0](docs/releases/v1.0.0.md) 重启后保留主题、工具栏图标模式、表格行高、字段类型显示和默认每页条数。「恢复默认」会保存全部五项默认值。每页条数仅用于新开的浏览标签。
 
 用户库位于 %LOCALAPPDATA%\SearchDBPad.Native。不会自动扫描旧配置。通过[导入预演](native/desktop/README.md)手动选择 JSON 副本，复用连接、分组、收藏、主题和支持的工作台记录。核对新增项后确认，凭据需重填。旧库保持独立。备份不含密码和结果，本地撤销无法撤销服务端写入。
 

@@ -318,10 +318,13 @@ impl Workbench {
             .finish(id, result, elapsed as u64, hits);
         self.schedule_save(cx);
     }
-    pub(super) fn store_theme(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn store_appearance(&mut self, cx: &mut Context<Self>) {
         let mode = [Appearance::System, Appearance::Light, Appearance::Dark][self.layout.theme];
-        if self.shelf.store.read().theme != mode {
-            self.shelf.store.edit().theme = mode;
+        let db = self.shelf.store.read();
+        if db.theme != mode || db.display != self.display {
+            let db = self.shelf.store.edit();
+            db.theme = mode;
+            db.display = self.display;
             self.schedule_save(cx);
         }
     }

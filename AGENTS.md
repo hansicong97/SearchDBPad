@@ -2,7 +2,7 @@
 
 English is canonical. Keep [简体中文](AGENTS.zh-CN.md) synchronized.
 
-SearchDBPad is a Windows x64 search client built with Rust, GPUI, DirectWrite and D3D11. The only product entry is [SearchDBPad.ps1](SearchDBPad.ps1). [Cargo.toml](native/gpui-preview/Cargo.toml) defines the version, currently **0.5.0-rc.2**. The [Tauri experiment](native/preview/README.md) stays in its own workspace.
+SearchDBPad is a Windows x64 search client built with Rust, GPUI, DirectWrite and D3D11. The only product entry is [SearchDBPad.ps1](SearchDBPad.ps1). [Cargo.toml](native/gpui-preview/Cargo.toml) defines the version, currently **1.0.0**. The [Tauri experiment](native/preview/README.md) stays in its own workspace.
 
 Target engines include Elasticsearch 6–9, OpenSearch 1/2 and Solr 8/9. Start read-only. Use anonymous access or Basic. Use HTTPS for remote Basic. Remote HTTP requires explicit consent and anonymous access. Put /solr in the Solr base URL. See [compatibility and historical evidence](docs/COMPATIBILITY.md).
 

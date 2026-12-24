@@ -130,6 +130,48 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "serde_json::Value")]
+pub struct DisplaySettings {
+    pub density: usize,
+    pub types: bool,
+    pub page: u64,
+    pub icons: bool,
+}
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            density: 1,
+            types: true,
+            page: 50,
+            icons: false,
+        }
+    }
+}
+
+impl From<serde_json::Value> for DisplaySettings {
+    fn from(raw: serde_json::Value) -> Self {
+        let defaults = Self::default();
+        Self {
+            density: raw["density"]
+                .as_u64()
+                .filter(|n| *n <= 2)
+                .map(|n| n as usize)
+                .unwrap_or(defaults.density),
+            page: raw["page"]
+                .as_u64()
+                .filter(|n| matches!(*n, 20 | 50 | 100))
+                .unwrap_or(defaults.page),
+            types: raw["types"].as_bool().unwrap_or(defaults.types),
+            icons: raw["icons"].as_bool().unwrap_or(defaults.icons),
+        }
+    }
+}
+
+fn read_theme<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Theme, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).unwrap_or_default())
+}
+
 /// Window geometry in logical pixels. Persist only the split positions and
 /// user visibility preferences. Small-window drawers are transient.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +211,10 @@ pub struct Library {
     format: u32,
     pub profiles: Vec<Profile>,
     pub folders: Vec<Folder>,
+    #[serde(default, deserialize_with = "read_theme")]
     pub theme: Theme,
+    #[serde(default)]
+    pub display: DisplaySettings,
     #[serde(default)]
     pub geometry: Geometry,
     pub vertical: bool,
@@ -186,6 +231,7 @@ impl Default for Library {
             profiles: vec![],
             folders: vec![],
             theme: Theme::default(),
+            display: DisplaySettings::default(),
             geometry: Geometry::default(),
             vertical: false,
             secrets: BTreeMap::new(),

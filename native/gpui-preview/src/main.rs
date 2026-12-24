@@ -201,7 +201,7 @@ impl Workbench {
         let layout = Layout::from_geometry(sizes, theme);
         first.hide_right = sizes.hide_right;
         Self {
-            display: Default::default(),
+            display: shelf.store.read().display,
             sheet: false,
             home: !cfg!(feature = "probe"),
             home_open: true,
@@ -627,7 +627,7 @@ impl Workbench {
     }
     fn theme(&mut self, value: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.layout.theme = value;
-        self.store_theme(cx);
+        self.store_appearance(cx);
         Theme::change(
             match value {
                 1 => ThemeMode::Light,

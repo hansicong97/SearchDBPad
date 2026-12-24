@@ -1,6 +1,6 @@
 {
   "name": "searchdbpad",
-  "version": "0.5.0-rc.2",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "scripts": {
