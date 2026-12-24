@@ -1,105 +1,35 @@
 # AGENTS.md
 
-> Language: **English (canonical)** | [简体中文对照](AGENTS.zh-CN.md)
+English is canonical. Keep [简体中文](AGENTS.zh-CN.md) synchronized.
 
-This file is the repository guide for coding agents and human contributors. It is tool-agnostic: follow it whether the task is performed by Claude, Codex, an IDE assistant, or a person.
+SearchDBPad is a Windows x64 search client built with Rust, GPUI, DirectWrite and D3D11. The only product entry is [SearchDBPad.ps1](SearchDBPad.ps1). [Cargo.toml](native/gpui-preview/Cargo.toml) defines the version, currently **0.5.0-rc.2**. The [Tauri experiment](native/preview/README.md) stays in its own workspace.
 
-`AGENTS.zh-CN.md` is the informational Chinese translation. Keep its sections, commands, paths, and API names synchronized whenever this file changes; resolve any conflict in favor of this English file.
+Target engines include Elasticsearch 6–9, OpenSearch 1/2 and Solr 8/9. Start read-only. Use anonymous access or Basic. Use HTTPS for remote Basic. Remote HTTP requires explicit consent and anonymous access. Put /solr in the Solr base URL. See [compatibility and historical evidence](docs/COMPATIBILITY.md).
 
-## Project scope
+## Commands
 
-SearchDBPad is a Windows-first Electron desktop client for search-engine data management. Version 0.4.0 includes built-in adapters targeting Elasticsearch 6.x–9.x, OpenSearch 1.x/2.x, and Solr 8/9. Fixtures establish protocol coverage; live-server and desktop verification remain separate release gates.
+Use PowerShell 7, stable Windows x64 Rust, a C/C++ toolchain and the Windows SDK. NSIS is required for the installer only. Use Node 22.22+ and npm 10+ for the command wrappers and contract tools. Direct PowerShell actions Build, Test, Start, Pack, Portable and Dist work independently of npm packages.
 
-The product plan is in `SEARCHDBPad_CLIENT_PLAN.md`. Version plans and release notes are under `ai-dev-steps/future-releases/` and `ai-dev-steps/releases/` when that directory is available in the checkout. `ai-dev-steps/templates/` contains the collaboration, bug-fix, and review templates.
-
-## Useful commands
-
-```bash
-npm install
-npm run dev              # Vite renderer + Electron
-npm run typecheck        # renderer/shared and main/preload TypeScript checks
-npm run build            # main/preload compilation + renderer production build
-npm test                 # Vitest unit and adapter contract tests
-npm start                # Electron against the built output
-npm run pack             # unpacked electron-builder smoke package
-npm run dist:win         # Windows NSIS + portable packages
-npm run dist:portable    # Windows portable package only
+```powershell
+npm ci                    # Install the V1 checker (TypeScript only)
+npm run prepare:native    # Fetch locked crates once
+npm run dev               # Build and launch the client
+npm run build             # Build the Windows release executable
+npm start                 # Verify the receipt and launch
+npm run typecheck         # Validate V1 samples and negative cases
+npm run test:native       # Test core, transport, desktop and GPUI
+npm test                  # Run V1, Node and Rust suites
+npm run pack              # Stage unpacked client and SHA-256
+npm run dist:portable     # Build the portable ZIP
+npm run dist:win          # Build ZIP and NSIS installer
 ```
 
-The project expects Node.js 20 or newer and npm 10 or newer. `npm run dist:*` targets Windows. macOS packaging must run on macOS (normally in a macOS CI job) and is not a valid local Windows verification step.
+## Working agreements
 
-## Architecture
+- Check git status and preserve unrelated edits. Read SEARCHDBPad_CLIENT_PLAN.md and the [current plan](docs/plans/2026-12-24-v8-native.md). For a versioned change read the matching ai-dev-steps/future-releases/ plan when present. State files and behavior before editing.
+- Keep native/gpui-preview/ responsible for GPUI and native/desktop/ for account state, credentials, recovery and jobs. Place engine differences, authentication and capabilities in native/transport/. Keep desktop operations opt-in. Keep native/wire/v1/ and the core synchronized. Avoid speculative abstractions and unapproved dependencies.
+- Preserve engine defaults for older connections without engineType. Redact passwords, keys, headers and server errors. Preserve cancellation, progress, cleanup and destructive confirmations. Never use personal data or live services as fixtures.
+- After source changes run typecheck, npm test and build. Run pack for packaging changes. Verify desktop loading, empty, failure, success, cancellation, input, focus, themes and confirmation states manually. Test each target engine family with fixtures. Record live-server and clean-machine acceptance separately.
+- Keep both READMEs, the version plan and verification notes current. Preserve historical releases. Report files, commands, results and gaps.
 
-- `src/main/`: Electron main process, IPC handlers, persistence, search-engine services, and network access.
-- `src/preload/`: isolated bridge exposed as `window.searchApi`; keep this surface small and typed. `window.esApi` is not part of the current renderer API.
-- `src/renderer/`: React 18 + Ant Design + Vite UI. It must not access Node APIs or search engines directly.
-- `src/shared/`: IPC channel names and renderer-facing contracts shared by the three layers.
-- `src/main/search/`: engine-neutral adapter contracts, registry, errors, and version cache.
-- `src/main/adapters/<engine>/`: engine-specific HTTP and version compatibility code.
-- `src/main/services/`: business orchestration. Services resolve an adapter and should not import engine-specific APIs.
-- `src/main/store/`: local persistence for connections, favorites, and other app data.
-
-The renderer bundle is written to `dist/renderer/`; compiled main, preload, and shared code is written below `dist/`. These build outputs are generated artifacts.
-
-## Non-negotiable boundaries
-
-1. Preserve Electron `contextIsolation: true` and `nodeIntegration: false`.
-2. Keep filesystem, network, and shell access in the main process. Expose only explicit, typed operations through preload and IPC.
-3. Add every IPC channel and its request/result types to `src/shared/ipc.ts` first, then implement the main handler and preload method. Keep all three layers synchronized.
-4. Keep engine-specific URL shapes, authentication details, version quirks, and response mapping inside the corresponding adapter.
-5. Services must depend on `SearchEngineAdapter` (or a smaller capability contract), not on Elasticsearch modules.
-6. Do not log passwords, API keys, full authorization headers, or raw connection secrets. Do not echo secrets in user-facing errors.
-7. Preserve the CSP marker in `src/renderer/index.html`; `vite.config.ts` injects the dev and production policies.
-
-## Working on a feature
-
-Before editing:
-
-1. Inspect `git status` and preserve unrelated user changes.
-2. Read the relevant section of `SEARCHDBPad_CLIENT_PLAN.md` and, for versioned work, the single matching plan under `ai-dev-steps/future-releases/`.
-3. Check the current implementation and nearby types before introducing a new abstraction.
-4. State the files and behavior that will change. Keep the scope to the requested version or bug.
-
-During implementation:
-
-- Prefer the existing React, Ant Design, Zustand, TypeScript, and HTTP adapter patterns.
-- Do not add a dependency unless the requirement cannot be met with the current stack; explain the reason and update the lockfile when a dependency is approved.
-- Avoid speculative abstractions. Extract a shared contract only when two engines or two real product flows need it.
-- Keep compatibility behavior explicit. Persisted connections without `engineType` must continue to read as Elasticsearch until a migration is deliberately introduced.
-- For long-running import, export, or cluster operations, use the existing job/progress/cancellation mechanism and ensure cleanup on success, failure, and cancellation.
-- For destructive actions, require a clear confirmation and return actionable errors.
-
-## Adapter and multi-engine evolution
-
-Adapters implement a minimal base contract and optional capability contracts. Do not force an engine to implement methods it cannot support. When adding or expanding an adapter:
-
-- publish a versioned adapter manifest and declare implemented capabilities;
-- use capability-sized contracts and explicit optional operations;
-- use engine-neutral resource/result names where the UI is shared, while retaining compatibility aliases for existing Elasticsearch IPC types;
-- let the renderer hide or disable unsupported actions from capabilities rather than discovering support through failed requests;
-- keep engine-specific views for genuinely different models (for example Solr collections/schema versus Elasticsearch indices/mappings);
-- add contract tests for each adapter and a compatibility matrix for supported server versions.
-
-## Testing and verification
-
-Vitest is configured in `vitest.config.mts`; deterministic tests live in `tests/unit`. Windows CI runs typecheck, tests, production build, and unpacked packaging. Fixtures alone do not establish live-server compatibility.
-
-At minimum, run `npm run typecheck`, `npm test`, and `npm run build` after source changes. For packaging changes, also run `npm run pack` when the local environment permits. For UI changes, manually verify loading, empty, error, success, cancellation, and destructive-confirmation states. For adapter changes, use representative fixtures for Elasticsearch 6.x–9.x, OpenSearch 1.x/2.x, and Solr 8/9; live-server verification remains a separate release gate.
-
-Record verification at the level actually performed: deterministic unit or contract fixtures, live server checks, and Electron UI checks are separate evidence. Do not describe fixture coverage as proof of live compatibility, and do not claim `npm run pack` passed unless it was run successfully in the current environment.
-
-Maintain deterministic unit tests for:
-
-- adapter registry and capability resolution;
-- version and request-shape compatibility helpers;
-- IPC request/result validation and error mapping;
-- import/export parsing, escaping, batching, progress, and cancellation;
-- connection persistence migration and secret redaction.
-
-## Documentation and delivery
-
-Use the current code and `package.json` as the source of truth for shipped behavior, authentication modes, dependencies, and app version. Use a matching future release plan as the source of truth for that change's scope; the older product plan is background and may describe historical states.
-
-Update the relevant plan or release note when behavior, IPC contracts, supported engines, or packaging changes. Keep both READMEs consistent with the actual UI, dependencies, and supported auth modes. Do not rewrite historical release notes; add a new note or an erratum.
-
-At the end of a change, report the behavior implemented, files changed, commands run, verification result, and intentional follow-up work. If a check could not run because of the environment, say so explicitly.
+Keep the profile under %LOCALAPPDATA%\SearchDBPad.Native. Never auto-scan old profiles. Use [import preview](native/desktop/README.md) on selected JSON copies for connections, folders, favorites, theme and supported workbench records. Confirm additions and re-enter credentials. Old stores stay separate. Backups omit passwords and results. Local undo cannot reverse server writes.

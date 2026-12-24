@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Public codes and messages mirror src/main/search/errors.ts. No adapter text
+/// Public codes and messages mirror native/wire/v1/types.ts. No adapter text
 /// is ever stored in a CoreError, even for diagnostic formatting.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ErrorCode {

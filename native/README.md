@@ -1,20 +1,37 @@
-# SearchDBPad native core and read-only ES 8 probe
+# SearchDBPad native workspaces
+
+The [N2 read-only transport](transport/README.md) and the [N3 Windows app](preview/README.md)
+use the N1 library below. They have independent Cargo workspaces and lockfiles.
+Run their own checks in addition to the core checks. The N3 preview uses
+Tauri 2, Rust and Vue 3. See [desktop parity checks](../tests/native-ui/README.md)
+and [phase two evidence](../docs/releases/2026-12-23-phase-two-workbench.md). Tauri retains independent build commands.
+
+The [default Windows GPUI client](gpui-preview/README.md) uses
+the same core plus opt-in desktop transport capabilities. Its [desktop
+services](desktop/README.md) handle account-protected local state, recovery,
+queries and streaming transfers. These are independent Cargo workspaces.
+The [Windows verification record](../docs/releases/2026-12-24-gpui-rc2.md)
+separates live backends, probe windows, production packages and machine checks.
+[SearchDBPad.ps1](../SearchDBPad.ps1) builds in `.orca/windows/` and packages in `release/windows/`.
+The comparative test suite keeps `.orca/gpui-rc2/` and `release/gpui-rc2/` separate.
+Avoid reopening paused drafts in RC.1. RC.2 adds a confirmation and keeps edits.
+
+## N1 core and ES 8 probe
 
 `searchdbpad-core` is a standalone Rust 2021 library with no third-party
 dependencies. The core has no transport, persistence, credential store or
 Tauri command. The optional [ES 8 probe](probes/es8-readonly) is a separate
-test binary with its own manifest and lockfile. Neither crate ships in the
-Electron build.
+test binary with its own manifest and lockfile. The probe is excluded from the product.
 
 ## V1 contract
 
 [The Rust boundary](crates/searchdbpad-core/src/wire.rs) works on decoded
 JSON values. [The TypeScript contract](wire/v1/contract.ts) references the
-current shared types. Every message contains exactly `version` (the number
+local V1 structural types. Every message contains exactly `version` (the number
 `1`), `kind` and `payload`. Unknown versions, commands and extra request
 fields fail with `invalid_request`. The host must reject duplicate JSON
 keys, enforce input size and depth limits before decoding, and supply the
-trusted sender identity. Engine-specific query validation belongs in N2.
+trusted sender identity. The N2 transport supplies engine-specific query validation.
 
 | Kind | Direction and payload |
 | --- | --- |
@@ -85,11 +102,9 @@ test described in [the live test guide](../tests/live/README.md).
 ```powershell
 cargo build --manifest-path native/probes/es8-readonly/Cargo.toml --locked
 cargo test --manifest-path native/probes/es8-readonly/Cargo.toml --locked --offline
-npm run build
-.\tests\live\run-local-es.ps1 -Distribution 'D:\softwarePV\elasticsearch\elasticsearch-8.6.1' -Mode ui -NativeProbe
 ```
 
-## Windows verification on 2026-12-22
+## Historical N1 verification on Windows, 2026-12-22
 
 The local GNU toolchain for `x86_64-pc-windows-gnu` compiled the core and
 the probe. The 11 core tests and two probe tests passed. Rust and Electron

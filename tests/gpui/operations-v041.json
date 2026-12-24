@@ -1,0 +1,428 @@
+[
+  {
+    "name": "getAppInfo",
+    "file": "native/gpui-preview/src/studio/views/preferences.rs",
+    "symbol": "CARGO_PKG_VERSION",
+    "detail": "设置页显示包版本"
+  },
+  {
+    "name": "getPlatform",
+    "file": "native/gpui-preview/src/studio/views/preferences.rs",
+    "symbol": "std::env::consts::OS",
+    "detail": "设置页显示平台和架构"
+  },
+  {
+    "name": "onOpenSettings",
+    "file": "native/gpui-preview/src/menu.rs",
+    "symbol": "ShowSettings",
+    "detail": ""
+  },
+  {
+    "name": "connections.list",
+    "file": "native/gpui-preview/src/studio/views.rs",
+    "symbol": "fn library_page",
+    "detail": ""
+  },
+  {
+    "name": "connections.create",
+    "file": "native/desktop/src/store.rs",
+    "symbol": "fn save_profile",
+    "detail": ""
+  },
+  {
+    "name": "connections.update",
+    "file": "native/gpui-preview/src/library.rs",
+    "symbol": "fn save_profile",
+    "detail": "更换账户或地址时另存，原配置和凭据保持独立"
+  },
+  {
+    "name": "connections.delete",
+    "file": "native/desktop/src/store.rs",
+    "symbol": "fn remove_profile",
+    "detail": ""
+  },
+  {
+    "name": "connections.test",
+    "file": "native/gpui-preview/src/connections.rs",
+    "symbol": "session.connect_desktop",
+    "detail": ""
+  },
+  {
+    "name": "connectionFolders.list",
+    "file": "native/gpui-preview/src/studio/views.rs",
+    "symbol": "db.folders.iter()",
+    "detail": ""
+  },
+  {
+    "name": "connectionFolders.create",
+    "file": "native/desktop/src/store.rs",
+    "symbol": "fn save_folder",
+    "detail": ""
+  },
+  {
+    "name": "connectionFolders.update",
+    "file": "native/gpui-preview/src/studio/records.rs",
+    "symbol": "fn save_group",
+    "detail": ""
+  },
+  {
+    "name": "connectionFolders.delete",
+    "file": "native/desktop/src/store.rs",
+    "symbol": "fn remove_folder",
+    "detail": ""
+  },
+  {
+    "name": "cluster.info",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Info",
+    "detail": ""
+  },
+  {
+    "name": "cluster.health",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Health",
+    "detail": ""
+  },
+  {
+    "name": "indices.list",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Resources",
+    "detail": ""
+  },
+  {
+    "name": "indices.mapping",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Mapping",
+    "detail": ""
+  },
+  {
+    "name": "indices.settings",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Settings",
+    "detail": ""
+  },
+  {
+    "name": "indices.create",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::CreateIndex",
+    "detail": ""
+  },
+  {
+    "name": "indices.delete",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::DeleteIndex",
+    "detail": ""
+  },
+  {
+    "name": "indices.close",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::CloseIndex",
+    "detail": ""
+  },
+  {
+    "name": "indices.open",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::OpenIndex",
+    "detail": ""
+  },
+  {
+    "name": "indices.updateSettings",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Settings",
+    "detail": ""
+  },
+  {
+    "name": "indices.updateMapping",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Mapping",
+    "detail": ""
+  },
+  {
+    "name": "indices.refresh",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Refresh",
+    "detail": ""
+  },
+  {
+    "name": "indices.flush",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Flush",
+    "detail": ""
+  },
+  {
+    "name": "indices.forceMerge",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Merge",
+    "detail": ""
+  },
+  {
+    "name": "indices.clearCache",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::ClearCache",
+    "detail": ""
+  },
+  {
+    "name": "indices.shards",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Shards",
+    "detail": ""
+  },
+  {
+    "name": "indices.relocateShard",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::MoveShard",
+    "detail": ""
+  },
+  {
+    "name": "indices.cancelShardAllocation",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::CancelAllocation",
+    "detail": ""
+  },
+  {
+    "name": "documents.search",
+    "file": "native/gpui-preview/src/main.rs",
+    "symbol": "fn run(",
+    "detail": ""
+  },
+  {
+    "name": "documents.create",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::CreateDocument",
+    "detail": ""
+  },
+  {
+    "name": "documents.update",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::ReplaceDocument",
+    "detail": "读取原文后按版本提交"
+  },
+  {
+    "name": "documents.delete",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::DeleteDocument",
+    "detail": ""
+  },
+  {
+    "name": "exportDocs.pickSavePath",
+    "file": "native/gpui-preview/src/studio/jobs.rs",
+    "symbol": "prompt_for_new_path",
+    "detail": ""
+  },
+  {
+    "name": "exportDocs.execute",
+    "file": "native/desktop/src/transfer.rs",
+    "symbol": "fn export(",
+    "detail": "最多 10,000 行，保留同名文件"
+  },
+  {
+    "name": "exportDocs.cancel",
+    "file": "native/gpui-preview/src/studio/jobs.rs",
+    "symbol": "fn stop_background",
+    "detail": "窗口测试有意延迟一个请求，另验实服 CSV 清理"
+  },
+  {
+    "name": "exportDocs.onProgress",
+    "file": "native/desktop/src/transfer.rs",
+    "symbol": "fn progress(",
+    "detail": "后台运行时在状态栏显示"
+  },
+  {
+    "name": "importDocs.pickFile",
+    "file": "native/gpui-preview/src/studio/jobs.rs",
+    "symbol": "prompt_for_paths",
+    "detail": ""
+  },
+  {
+    "name": "importDocs.preview",
+    "file": "native/desktop/src/transfer.rs",
+    "symbol": "fn preview(",
+    "detail": ""
+  },
+  {
+    "name": "importDocs.execute",
+    "file": "native/desktop/src/transfer.rs",
+    "symbol": "fn import(",
+    "detail": ""
+  },
+  {
+    "name": "importDocs.cancel",
+    "file": "native/desktop/src/transfer.rs",
+    "symbol": "fn cancel(",
+    "detail": "停止后核对已提交批次"
+  },
+  {
+    "name": "importDocs.onProgress",
+    "file": "native/gpui-preview/src/studio/jobs.rs",
+    "symbol": "fn watch(",
+    "detail": "该窗口用例在回环代理拦截请求，实服批量验证单列"
+  },
+  {
+    "name": "searchEngine.detect",
+    "file": "native/transport/src/lib.rs",
+    "symbol": "fn connect_desktop",
+    "detail": "验证引擎类型和版本"
+  },
+  {
+    "name": "searchEngine.list",
+    "file": "native/gpui-preview/src/model.rs",
+    "symbol": "TITLES",
+    "detail": "内置三类引擎"
+  },
+  {
+    "name": "searchEngine.capabilities",
+    "file": "native/gpui-preview/src/library.rs",
+    "symbol": "fn caps(",
+    "detail": ""
+  },
+  {
+    "name": "searchEngine.resources",
+    "file": "native/transport/src/desktop.rs",
+    "symbol": "fn desktop_catalog",
+    "detail": ""
+  },
+  {
+    "name": "searchEngine.schema",
+    "file": "native/transport/src/lib.rs",
+    "symbol": "fn schema(",
+    "detail": ""
+  },
+  {
+    "name": "searchEngine.query",
+    "file": "native/transport/src/lib.rs",
+    "symbol": "fn query_with_response(",
+    "detail": ""
+  },
+  {
+    "name": "searchEngine.cancel",
+    "file": "native/transport/src/lib.rs",
+    "symbol": "fn cancel(",
+    "detail": "客户端断开，服务端取消另看任务"
+  },
+  {
+    "name": "tasks.execute",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::Reindex",
+    "detail": "重建索引、按查询更新和删除"
+  },
+  {
+    "name": "tasks.status",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Task",
+    "detail": ""
+  },
+  {
+    "name": "tasks.cancel",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::CancelTask",
+    "detail": "确认任务最终状态"
+  },
+  {
+    "name": "aliases.list",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Aliases",
+    "detail": ""
+  },
+  {
+    "name": "aliases.add",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::AddAlias",
+    "detail": ""
+  },
+  {
+    "name": "aliases.delete",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::RemoveAlias",
+    "detail": ""
+  },
+  {
+    "name": "indexTemplates.list",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Templates",
+    "detail": ""
+  },
+  {
+    "name": "indexTemplates.get",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Inspect::Template",
+    "detail": ""
+  },
+  {
+    "name": "indexTemplates.create",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::PutTemplate",
+    "detail": "按版本支持组合模板和旧版模板"
+  },
+  {
+    "name": "indexTemplates.delete",
+    "file": "native/gpui-preview/src/studio/manage.rs",
+    "symbol": "Action::DeleteTemplate",
+    "detail": ""
+  },
+  {
+    "name": "dslFavorites.list",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn favorites(",
+    "detail": ""
+  },
+  {
+    "name": "dslFavorites.create",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn favorite(",
+    "detail": ""
+  },
+  {
+    "name": "dslFavorites.update",
+    "file": "native/gpui-preview/src/studio/records.rs",
+    "symbol": "fn save_favorite",
+    "detail": ""
+  },
+  {
+    "name": "dslFavorites.delete",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn forget_favorite",
+    "detail": ""
+  },
+  {
+    "name": "queryWorkbench.load",
+    "file": "native/gpui-preview/src/library.rs",
+    "symbol": "fn load_profile",
+    "detail": ""
+  },
+  {
+    "name": "queryWorkbench.save",
+    "file": "native/desktop/src/store/drafts.rs",
+    "symbol": "fn save(",
+    "detail": "按标签保存，恢复暂停的草稿前单独确认"
+  },
+  {
+    "name": "queryWorkbench.previewCleanup",
+    "file": "native/gpui-preview/src/studio/records.rs",
+    "symbol": "fn erase(",
+    "detail": "按连接列出将清理的记录数，提交复核版本"
+  },
+  {
+    "name": "queryWorkbench.configure",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn configure(",
+    "detail": ""
+  },
+  {
+    "name": "queryHistory.list",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn history(",
+    "detail": ""
+  },
+  {
+    "name": "queryHistory.delete",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn clear_history",
+    "detail": ""
+  },
+  {
+    "name": "queryHistory.clear",
+    "file": "native/desktop/src/store/entries.rs",
+    "symbol": "fn remove_history",
+    "detail": ""
+  }
+]

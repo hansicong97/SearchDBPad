@@ -9,14 +9,14 @@ impl Workbench {
     pub(super) fn input_snapshot(&self, state: &str, cx: &App) -> Value {
         let head = "{\n  \"query\": {\n    \"term\": { \"user.profile.delivery.region\": \"";
         let tail = "\" }\n  },\n  \"sort\": [{ \"created_at\": \"desc\" }]\n}";
-        let editor = self.editor.read(cx);
+        let editor = self.tab().editor.read(cx);
         let body = editor.value();
         let input = match body.strip_prefix(head).and_then(|s| s.strip_suffix(tail)) {
             Some("") => "empty",
             Some("北京") => "expected",
             _ => "other",
         };
-        let result = self.grid.payload();
+        let result = self.tab().grid.payload();
         let ids = [
             "ORD-20716",
             "ORD-20713",
@@ -30,8 +30,8 @@ impl Workbench {
             && result["hits"].as_array().is_some_and(|items| {
                 items.len() == ids.len() && items.iter().zip(ids).all(|(item, id)| item["id"] == id)
             });
-        json!({"event":"ui","target":(self.target=="orders").then_some("orders"),
-               "state":state,"composing":editor.is_composing(),"sequence":self.sequence,
+        json!({"event":"ui","target":(self.tab().target=="orders").then_some("orders"),
+               "state":state,"composing":editor.is_composing(),"sequence":self.active().sequence,
                "input":input,"matches":matched})
     }
     pub(super) fn compose(
@@ -42,7 +42,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor.update(cx, |editor, cx| {
+        self.tab().editor.update(cx, |editor, cx| {
             if op == "preedit" {
                 if !editor.is_composing() {
                     editor.set_selected_text_range(at_utf16..at_utf16, window, cx);

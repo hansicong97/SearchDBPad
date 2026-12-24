@@ -35,7 +35,7 @@ const options = {
   skipLibCheck: true,
   target: ts.ScriptTarget.ES2020,
   module: ts.ModuleKind.CommonJS,
-  types: ['node']
+  types: []
 }
 const host = ts.createCompilerHost(options)
 const original = host.getSourceFile.bind(host)
@@ -53,7 +53,7 @@ for (const { file, start, code } of diagnostics) {
 check(!diagnostics.length, 'V1 samples must satisfy the shared TypeScript contracts')
 
 // Compare the actual public error catalog without importing runtime services.
-const errorsPath = fileURLToPath(new URL('../../src/main/search/errors.ts', import.meta.url))
+const errorsPath = fileURLToPath(new URL('./v1/types.ts', import.meta.url))
 const errors = program.getSourceFile(errorsPath)
 const catalog = errors?.statements.filter(ts.isVariableStatement)
   .flatMap(statement => [...statement.declarationList.declarations])

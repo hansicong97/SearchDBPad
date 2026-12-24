@@ -19,14 +19,20 @@ button[aria-pressed=true]{color:white;background:#006963;border-color:#006963}bu
 @media(max-width:790px){.cards{grid-template-columns:1fr 1fr}.bar{grid-template-columns:92px 1fr 74px;font-size:12px}section,.card{padding:13px}.cards{gap:7px}select{max-width:100%}nav{gap:6px}header a{margin:0}}
 </style></head>
 <body>
-<header><div><b>SearchDBPad</b><span>GPUI · preview.6</span><a href="summary.json">原始汇总 ↗</a></div></header>
+<header><div><b>SearchDBPad</b><span id="version">GPUI · preview.6</span><a href="summary.json">原始汇总 ↗</a></div></header>
 <main>
 <h1>取消后，多久能再次查询？</h1>
-<p>Windows x64 · Elasticsearch 8.6.1 隔离节点 · 合成数据 · 每次取客户端 HTTP 断开与界面恢复的较晚时间。</p>
+<p id="lead">Windows x64 · Elasticsearch 8.6.1 隔离节点 · 合成数据 · 每次取客户端 HTTP 断开与界面恢复的较晚时间。</p>
 <div class="cards" id="top"></div>
+<section id="performance" hidden>
+<h2>同机基准</h2>
+<div class="wrap"><table><thead><tr><th>版本</th><th>桌面拉起</th><th>启动中位数</th><th>空闲 MiB</th><th>查询 P95</th><th>取消 P95</th><th>压力 P95</th><th>压力超过 20 ms</th></tr></thead><tbody id="metrics"></tbody></table></div>
+<p class="note">耗时单位为 ms。桌面验收进程单列。启动计至编辑器可输入，取另 5 个新进程的中位数。空闲 60 秒后采样一次进程树工作集。热查询及常规取消各 30 次。取消计至界面恢复与 HTTP 断开两者均已完成。</p>
+<nav><a href="raw/stock-benchmark.json">常规基准</a><a href="raw/parallel-benchmark.json">并行基准</a><a href="raw/stock-desktop.json">常规桌面记录</a><a href="raw/parallel-desktop.json">并行桌面记录</a></nav>
+</section>
 <section>
 <div class="line"><h2>取消 P95 对照</h2><select id="group" aria-label="取消时机"><option value="total">全部时机</option><option value="immediate">响应到达后立即停止</option><option value="threshold">加载临界点停止</option><option value="loaded">加载后按 Esc</option></select></div>
-<p>虚线标出 20 ms 目标。历史数据与本轮旧版复测分开列出。新版合并值按原始样本重新排序。</p>
+<p id="benchNote">虚线标出 20 ms 目标。历史数据与本轮旧版复测分开列出。新版合并值按原始样本重新排序。</p>
 <div id="bars"></div><p id="why" class="note"></p>
 <div class="wrap"><table><thead><tr><th>构建及样本</th><th>次数</th><th>中位数</th><th>P95</th><th>最慢</th><th>超过 20 ms</th><th>HTTP P95</th><th>含驱动 P95</th></tr></thead><tbody id="matrix"></tbody></table></div>
 <p class="note">时间单位为 ms。常规版使用原版框架，并行版带启动补丁。三批合并只统计本轮并行版压力测试，不含常规版、预热和启动基准。</p>
@@ -38,7 +44,7 @@ button[aria-pressed=true]{color:white;background:#006963;border-color:#006963}bu
 <div class="wrap" style="max-height:380px"><table><thead><tr><th>序号</th><th>时机</th><th>收尾</th><th>后台完成</th><th>界面处理</th><th>开始绘制</th><th>下一帧</th><th>HTTP</th><th>取消</th></tr></thead><tbody id="detail"></tbody></table></div>
 <p class="note">列值从停止操作开始累计。代理收到 ES 响应后暂停回传，因此本次没有验证服务器任务终止。</p>
 </section>
-<section>
+<section id="desktop">
 <div class="line"><h2>并行版桌面验收</h2><select id="gallery" aria-label="桌面截图"></select></div>
 <p>查询成功或取消后可撤销、重做。重复停止并立即重跑，检查新查询只返回预期的空结果。中文预编辑、万行和权限拒绝使用模拟输入或响应。</p>
 <a id="open"><img id="shot" alt="订单查询"></a>
@@ -56,19 +62,96 @@ const tr = cells => '<tr>'+cells.map(cell).join('')+'</tr>'
 const stat = v => el('group').value === 'total' ? v.total : v.groups[el('group').value]
 const combined = data.pooled.total
 const frame = combined.via.frame || 0
-el('top').innerHTML = [
+const tabs = data.tabs
+if(tabs){
+ document.title = 'SearchDBPad · 多标签与编辑器'
+ document.querySelector('h1').textContent='查询标签与中文编辑验收'
+ el('version').textContent='GPUI · '+tabs.version
+ el('lead').textContent='Windows x64 · Elasticsearch 8.6.1 隔离节点 · 合成订单 · 常规版通过 '+tabs.checks[0]+' 项桌面检查，并行版通过 '+tabs.checks[1]+' 项。'
+ el('performance').hidden=false
+ el('metrics').innerHTML=tabs.rows.map(r=>tr([r.title,fmt(r.desktopEditorMs),fmt(r.editorMs),fmt(r.workingSetMiB),fmt(r.queryP95),fmt(r.cancelP95),fmt(r.stressP95),r.over20+' / '+r.n])).join('')
+ el('benchNote').textContent='虚线标出 20 ms 目标。本轮并行版按三批原始样本重新排序。'
+ el('desktop').querySelector('h2').textContent='桌面验收截图'
+ el('desktop').querySelector('p').textContent='同一连接下的三个标签分别命中 12、5、1 条。后台请求完成或关闭时核对结果归属、焦点和 HTTP 断开。截图中的中文组词由编辑器接口模拟。无探针实包使用三种引擎的模拟响应。'
+ if(tabs.connections){
+  document.title='SearchDBPad · 多连接验收'
+  document.querySelector('h1').textContent='多连接与查询隔离验收'
+  const panel=el('desktop')
+  el('performance').before(panel)
+  panel.querySelector('h2').textContent='同一个索引，两个独立会话'
+  panel.querySelector('p').textContent='两个回环地址共用一个隔离 ES 节点。连接 1 命中 12 条，连接 2 停止后重跑命中 5 条。第二个代理模拟认证与拒绝。实包点击使用三种引擎的模拟响应，中文组词采用编辑器模拟。'
+  const steps=document.createElement('nav')
+  steps.id='sessions'
+  steps.setAttribute('aria-label','查看多连接验收步骤')
+  for(const [name,label] of [['running','同时执行'],['beijing','重跑北京订单'],['orders','切回连接 1'],['denied','重连失败'],['confirm','关闭确认'],['narrow','窄屏切换']]){
+   const button=document.createElement('button')
+   button.dataset.view='gp-connections-'+name+'.png'
+   button.textContent=label
+   button.onclick=()=>{
+    const gallery=el('gallery')
+    const variant=gallery.value.split('/')[1]
+    gallery.value='desktop/'+variant+'/'+button.dataset.view
+    gallery.onchange()
+   }
+   steps.append(button)
+  }
+  el('open').before(steps)
+  const part=document.createElement('div')
+  const phaseRows=Object.entries(tabs.phases).map(([mode,s])=>tr([mode==='stock'?'常规':'并行',
+   fmt(s.toMain),fmt(s.platformSetup),fmt(s.toPlatformReady),fmt(s.toWindow),fmt(s.workbench),fmt(s.toEditor)]))
+  part.innerHTML='<h3>单次桌面拉起分段</h3><div class="wrap"><table><thead><tr><th>本轮</th><th>进入 main 前</th><th>创建应用</th><th>到平台就绪</th><th>到窗口回调</th><th>创建工作台</th><th>到可输入</th></tr></thead><tbody id="phases">'+phaseRows.join('')+'</tbody></table></div><p class="note">每列显示相邻标记之间的毫秒数。每版各取一次桌面验收进程，不能据此推断整机冷启动表现或某个驱动的耗时。</p>'
+  el('performance').append(part)
+  if(tabs.pair){
+   const comparison=document.createElement('div')
+   const pairedRows=tabs.pair.metrics.map(r=>{
+    const title=(r.label.startsWith('stock')?'常规':'并行')+' · preview.'+r.label.slice(-1)
+    const links=r.passes.map((p,i)=>'<a href="'+r.raw[i]+'">'+p.pass+'</a>').join(' · ')
+    return tr([title,fmt(r.editor.median),fmt(r.query.p95),fmt(r.cancel.p95),fmt(r.http.p95),r.over20+' / '+r.cancel.n,links])
+   })
+   comparison.innerHTML='<h3>同一节点交替复测</h3><p class="note">四个构建在同一隔离节点轮换，每个构建分别排在第一、第二、第三、第四位各一次。每版 4 个进程，预热后合计 120 次查询和 120 次常规取消。以下结果单列，点击轮次可查看原始记录。</p><div class="wrap"><table><thead><tr><th>版本</th><th>启动中位数</th><th>查询 P95</th><th>取消 P95</th><th>HTTP 断开 P95</th><th>超过 20 ms</th><th>启动轮次</th></tr></thead><tbody id="paired">'+pairedRows.join('')+'</tbody></table></div>'
+   el('performance').append(comparison)
+  }
+ }
+ if(tabs.manualIme.length){
+  const box=document.createElement('section')
+  const headline=document.createElement('h2')
+  headline.textContent='人工输入观测'
+  box.append(headline)
+  for(const [i,r] of tabs.manualIme.entries()){
+   const line=document.createElement('p'),link=document.createElement('a')
+   link.href='raw/'+r.id+'.json'
+   link.textContent='第 '+(i+1)+' 轮 · '+({stock:'常规版',parallel:'并行版',earlier:'开发中探针'})[r.build]
+   line.append(link,'　'+({incomplete:'未完成',failed:'未通过',passed:'通过'})[r.status]+'。选词上屏 '+(Number(r.firstCommit)+Number(r.secondCommit))+' 次，'+(r.returnedToEmpty?'观察到':'未观察到')+'恢复为空，捕获组词标记 '+(Number(r.firstMarked)+Number(r.secondMarked))+' 次。请求 '+r.searches+' 次，'+(r.fiveExpectedHits?'核对五条命中通过。':'未核对到五条命中。'))
+   box.append(line)
+  }
+  const note=document.createElement('p')
+  note.className='note'
+  note.textContent='各轮单独判定。轮询未捕获组词标记时，无法从记录确认输入法内部的候选状态。候选窗位置以现场观察为准。'
+  box.append(note)
+  el('performance').after(box)
+ }
+ if(!tabs.connections)el('performance').after(el('desktop'))
+ document.querySelector('footer nav').innerHTML='<a href="../'+tabs.zip+'">常规版 ZIP</a><a href="../parallel/'+tabs.zip+'">并行实验版 ZIP</a>'
+}
+const cards=tabs ? [
+ ['可输入中位数',fmt(tabs.rows[1].editorMs)+' ms','并行版 · 5 次启动'],
+ ['查询 P95',fmt(tabs.rows[1].queryP95)+' ms','并行版 · 30 次查询'],
+ ['常规取消 P95',fmt(tabs.rows[1].cancelP95)+' ms','并行版 · 30 次取消'],
+ ['压力取消 P95',fmt(combined.p95)+' ms',combined.n+' 次中 '+combined.over20+' 次超过 20 ms']
+] : [
  ['取消 P95',fmt(combined.p95)+' ms','并行版 '+combined.n+' 次压测'],
  ['超过 20 ms',combined.over20+' 次','最长 '+fmt(combined.max)+' ms'],
  ['绘制前收尾',frame+' 次','其余 '+(combined.n-frame)+' 次由任务回调处理'],
  ['编辑器可输入',fmt(data.editor)+' ms','5 次新进程启动中位数']
-].map(([title,value,hint])=>'<div class="card">'+title+'<b>'+value+'</b><small>'+hint+'</small></div>').join('')
+]
+el('top').innerHTML=cards.map(([title,value,hint])=>'<div class="card">'+title+'<b>'+value+'</b><small>'+hint+'</small></div>').join('')
 const list = data.list
 el('run').replaceChildren(...list.map(({title},i)=>new Option(title,i)))
-el('run').selectedIndex = 2
+el('run').selectedIndex = tabs ? 1 : 2
 let tail = false
 function draw(){
  const rows = list.map(v => [v.title,stat(v)])
- rows.splice(2,0,['新版并行合并',stat(data.pooled)])
+ rows.splice(tabs ? 1 : 2,0,['新版并行合并',stat(data.pooled)])
  const max = Math.max(25,...rows.map(([,s])=>s.p95))*1.05
  el('bars').innerHTML=rows.map(([name,s])=>'<div class="bar"><span>'+name+'</span><div class="track" style="--limit:'+2000/max+'%"><i class="'+(s.p95>20?'miss':'')+'" style="width:'+s.p95*100/max+'%"></i></div><b class="'+kind(s.p95)+'">'+fmt(s.p95)+' ms</b></div>').join('')
  el('matrix').innerHTML=rows.map(([name,s])=>tr([name,s.n,fmt(s.median),fmt(s.p95),fmt(s.max),s.over20,fmt(s.http.p95),fmt(s.driver.p95)])).join('')
@@ -91,9 +174,15 @@ el('group').onchange=draw
 el('run').onchange=detail
 el('all').onclick=()=>filter(false)
 el('tail').onclick=()=>filter(true)
-el('gallery').replaceChildren(...data.shots.map(file=>new Option(file.slice(3,-4),file)))
-el('gallery').onchange=()=>{el('open').href=el('shot').src='desktop/'+el('gallery').value;el('shot').alt=el('gallery').selectedOptions[0].text}
-el('gallery').value='gp-orders-light-1366x768.png'
+const images=tabs ? data.shots : data.shots.map(file=>['desktop/'+file,file.slice(3,-4)])
+el('gallery').replaceChildren(...images.map(([file,title])=>new Option(title,file)))
+el('gallery').onchange=()=>{
+ const gallery=el('gallery')
+ el('open').href=el('shot').src=gallery.value
+ el('shot').alt=gallery.selectedOptions[0].text
+ document.querySelectorAll('#sessions button').forEach(b=>b.setAttribute('aria-pressed',String(gallery.value.endsWith('/'+b.dataset.view))))
+}
+el('gallery').value=tabs?.connections ? 'desktop/stock/gp-connections-beijing.png' : tabs ? 'desktop/stock/gp-tabs-orders.png' : 'desktop/gp-orders-light-1366x768.png'
 el('gallery').onchange()
 draw()
 </script>

@@ -51,6 +51,31 @@ fn mapping(body: &Value, name: &str) -> Result<Fields, Value> {
     Ok(out)
 }
 
+#[cfg(feature = "desktop")]
+fn desktop_mapping(raw: &Value, name: &str) -> Result<Fields, Value> {
+    if raw.get(name).is_some() {
+        return mapping(raw, name);
+    }
+    // Elasticsearch returns concrete names even for an exact alias. Include
+    // fields from every backing index and mark any inconsistent types.
+    let mut out = Fields::new();
+    for index in raw.as_object().ok_or_else(malformed)?.keys() {
+        for (path, kind) in mapping(raw, index)? {
+            if let Some(prev) = out.get_mut(&path) {
+                if *prev != kind {
+                    *prev = "mixed".into();
+                }
+            } else {
+                if out.len() >= 20_000 {
+                    return Err(error(Code::PayloadTooLarge, Op::Capabilities));
+                }
+                out.insert(path, kind);
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl Server {
     pub(crate) async fn resources(&self) -> Result<Vec<String>, Value> {
         let route = match self.kind {
@@ -117,7 +142,15 @@ impl Server {
             let raw = self
                 .send(self.get(&format!("/{name}/_mapping")), Op::Capabilities)
                 .await?;
-            mapping(&raw, name)?
+            #[cfg(feature = "desktop")]
+            let fields = if self.access.desktop {
+                desktop_mapping(&raw, name)?
+            } else {
+                mapping(&raw, name)?
+            };
+            #[cfg(not(feature = "desktop"))]
+            let fields = mapping(&raw, name)?;
+            fields
         };
         payload["fields"] = Value::Array(
             fields
@@ -132,6 +165,21 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn alias_combines_distinct_fields_without_choosing_one_conflicting_type() {
+        let mappings = json!({
+            "one":{"mappings":{"properties":{"x":{"type":"text"},"a":{"type":"date"}}}},
+            "two":{"mappings":{"doc":{"properties":{"x":{"type":"integer"},"b":{"type":"keyword"}}}}}
+        });
+        let fields = desktop_mapping(&mappings, "all-orders").unwrap();
+        assert_eq!(fields["x"], "mixed");
+        assert_eq!(fields["a"], "date");
+        assert_eq!(fields["b"], "keyword");
+        assert_eq!(mapping(&mappings, "one").unwrap()["x"], "text");
+        assert!(mapping(&mappings, "all-orders").is_err());
+        assert!(desktop_mapping(&json!({"malformed":{}}), "alias").is_err());
+    }
     #[test]
     fn typed_and_typeless_paths_agree() {
         let fields = json!({"properties":{"user":{"properties":{"name":{"type":"text","fields":{"raw":{"type":"keyword"}}}}}}});

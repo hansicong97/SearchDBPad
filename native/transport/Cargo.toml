@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+desktop = []
+
 [dependencies]
 searchdbpad-core = { path = "../crates/searchdbpad-core" }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }

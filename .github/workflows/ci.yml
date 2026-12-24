@@ -8,30 +8,36 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+  contracts:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: 22
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
-      - name: Check the native V1 contract against the shared TypeScript types
-        run: node native/wire/check.mjs
-      - run: npm run build
-      - name: Build Windows unpacked application
-        if: runner.os == 'Windows'
-        env:
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-        run: npm run pack -- --config.electronDist=node_modules/electron/dist
+      - run: node --test tests/gpui/*.test.cjs
+
+  windows-client:
+    name: Verify the Windows x64 GPUI default
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and check the native client with the Windows SDK
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_ROOT=%%i"
+          if not defined VS_ROOT exit /b 1
+          call "%VS_ROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          call npm run prepare:native || exit /b 1
+          call npm run build || exit /b 1
+          call npm run test:native || exit /b 1
+          call npm run pack || exit /b 1
+          call npm run dist:portable || exit /b 1
 
   native:
     name: Verify Rust core and isolated read-only probe

@@ -2,11 +2,24 @@
 #![forbid(unsafe_code)]
 #[cfg(feature = "probe")]
 mod composition;
+mod connections;
+mod editor;
+mod exit;
 mod grid;
+mod library;
+mod studio;
+use searchdbpad_desktop::{
+    query::Sample,
+    store::{Address, Outcome},
+};
+use studio::{Page, Panel};
+mod menu;
 mod model;
 #[cfg(feature = "probe")]
 mod probe;
+mod tabs;
 mod view;
+use tabs::QueryTab;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -14,7 +27,7 @@ use gpui_component::{
     input::{EditorState, InputEvent, InputState},
 };
 use model::*;
-use searchdbpad_transport::{Reply, Session};
+use searchdbpad_transport::{Reply, SearchResponse, Session};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Instant};
 use view::{Layout, Palette};
@@ -28,6 +41,8 @@ enum Status {
     Error(String),
 }
 struct Active {
+    record: Option<String>,
+    submitted_at: Instant,
     sequence: u64,
     message: String,
     abort: tokio::task::AbortHandle,
@@ -57,36 +72,88 @@ impl Active {
     }
 }
 
+fn style_fonts(ui: &'static str, mono: &'static str, cx: &mut App) {
+    let theme = Theme::global_mut(cx);
+    theme.font_family = ui.into();
+    theme.mono_font_family = mono.into();
+    theme.mono_font_size = px(14.);
+    theme.focus_ring = true;
+    theme.ring = rgb(0x5784e0).into();
+}
+fn preferred(cx: &App, name: &'static str, fallback: &'static str) -> &'static str {
+    if cx.text_system().all_font_names().iter().any(|n| n == name) {
+        name
+    } else {
+        fallback
+    }
+}
 struct Workbench {
+    display: view::DisplaySettings,
+    sheet: bool,
+    home: bool,
+    home_open: bool,
+    ui_font: &'static str,
+    mono: &'static str,
+    metric: &'static str,
     runtime: tokio::runtime::Runtime,
+    spaces: Vec<Workspace>,
+    selected: usize,
+    next_space: usize,
+    next_id: usize,
+    confirm: Option<Close>,
+    exit: Option<exit::ExitPrompt>,
+    layout: Layout,
+    file_menu: Entity<gpui_component::menu::AppMenuBar>,
+    shelf: library::Shelf,
+    panel: Option<Panel>,
+    #[cfg(feature = "probe")]
+    probe: Option<probe::Probe>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Close {
+    Tab(usize),
+    Connection,
+}
+
+struct Workspace {
+    id: usize,
     session: Arc<Session>,
+    writable: bool,
+    profile: Option<String>,
+    dirty: bool,
+    draft_session: searchdbpad_desktop::store::DraftSession,
+    draft_warning: String,
+    endpoint_at_connect: Option<Address>,
+    authority: Option<searchdbpad_desktop::authority::Authority>,
+    last_task: String,
+    tasks: studio::TaskList,
+    transfer: Option<Box<Panel>>,
     engine: usize,
     generation: u64,
     connection: Value,
     host: String,
+    alias: Entity<InputState>,
     url: Entity<InputState>,
     user: Entity<InputState>,
     password: Entity<InputState>,
     basic: bool,
     form: bool,
-    busy: bool,
+    hide_left: bool,
+    hide_right: bool,
+    collapsed: bool,
+    handshake: Option<tokio::task::AbortHandle>,
+    form_folder: Option<String>,
+    expanded_name: Option<String>,
+    testing: bool,
+    test_message: String,
     error: String,
     catalog: Vec<String>,
     search: Entity<InputState>,
-    target: String,
-    schema: Value,
-    schema_error: String,
-    filter: Entity<InputState>,
-    editor: Entity<EditorState>,
-    alternate: String,
+    tabs: Vec<QueryTab>,
+    current: usize,
+    closing: Option<usize>,
     sequence: u64,
-    pending: Option<Active>,
-    state: Status,
-    elapsed: u128,
-    grid: grid::Grid,
-    layout: Layout,
-    #[cfg(feature = "probe")]
-    probe: Option<probe::Probe>,
 }
 
 fn input(
@@ -103,122 +170,106 @@ fn input(
 }
 impl Workbench {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = input("", "筛选资源", w, cx);
-        let filter = input("", "搜索字段名或类型", w, cx);
-        for item in [&search, &filter] {
-            cx.subscribe(item, |_, _, _: &InputEvent, cx| cx.notify())
-                .detach();
-        }
-        let url = input(ENDPOINT, "服务地址", w, cx);
-        let user = input("", "用户名", w, cx);
-        for item in [&url, &user] {
-            cx.subscribe_in(item, w, |s, _, ev: &InputEvent, w, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    s.clear_password(w, cx)
-                }
-            })
-            .detach();
-        }
-        let editor = cx.new(|cx| {
-            EditorState::new(w, cx)
-                .language("json")
-                .line_number(true)
-                .soft_wrap(false)
-                .default_value(DSL)
-        });
-        editor.update(cx, |e, cx| e.focus(w, cx));
-        cx.subscribe(&editor, |s, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) && s.pending.is_none() {
-                s.reset();
-                cx.notify()
-            }
-        })
-        .detach();
+        let mut first = Workspace::new(1, 1, w, cx);
+        first.tabs[0].editor.update(cx, |e, cx| e.focus(w, cx));
         cx.observe_window_appearance(w, |s, w, cx| {
             if s.layout.theme == 0 {
                 s.theme(0, w, cx)
             }
         })
         .detach();
-        Theme::change(w.appearance(), Some(w), cx);
+        let shelf = library::Shelf::new();
+        let theme = shelf.store.read().theme as usize;
+        Theme::change(
+            match theme {
+                1 => ThemeMode::Light,
+                2 => ThemeMode::Dark,
+                _ => w.appearance().into(),
+            },
+            Some(w),
+            cx,
+        );
+        let view = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            view.update(cx, |s, cx| s.request_exit(w, cx))
+                .unwrap_or(true)
+        });
+        let ui = preferred(cx, "Noto Sans SC", "Microsoft YaHei UI");
+        let mono = preferred(cx, "IBM Plex Mono", "Consolas");
+        style_fonts(ui, mono, cx);
+        let sizes = shelf.store.read().geometry.normalized();
+        let layout = Layout::from_geometry(sizes, theme);
+        first.hide_right = sizes.hide_right;
         Self {
+            display: Default::default(),
+            sheet: false,
+            home: !cfg!(feature = "probe"),
+            home_open: true,
+            ui_font: ui,
+            mono,
+            metric: preferred(cx, "Noto Sans", "Segoe UI"),
             runtime: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()
                 .expect("runtime"),
-            session: Arc::default(),
-            engine: 0,
-            generation: 0,
-            connection: Value::Null,
-            host: String::new(),
-            url,
-            user,
-            password: cx.new(|cx| InputState::new(w, cx).masked(true).placeholder("密码")),
-            basic: false,
-            form: true,
-            busy: false,
-            error: String::new(),
-            catalog: vec![],
-            search,
-            target: String::new(),
-            schema: Value::Null,
-            schema_error: String::new(),
-            filter,
-            editor,
-            alternate: SOLR.to_string(),
-            sequence: 0,
-            pending: None,
-            state: Status::Idle,
-            elapsed: 0,
-            grid: grid::Grid::default(),
-            layout: Layout::default(),
+            spaces: vec![first],
+            selected: 0,
+            next_space: 1,
+            next_id: 1,
+            confirm: None,
+            exit: None,
+            layout,
+            file_menu: gpui_component::menu::AppMenuBar::new(cx),
+            shelf,
+            panel: None,
             #[cfg(feature = "probe")]
             probe: probe::Probe::open(w, cx),
         }
     }
-    fn clear_password(&self, w: &mut Window, cx: &mut App) {
-        self.password.update(cx, |e, cx| e.set_value("", w, cx))
-    }
-    fn reset(&mut self) {
-        self.grid = grid::Grid::default();
-        self.state = Status::Idle;
-    }
+    #[cfg(feature = "probe")]
     fn switch_engine(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.pending.is_some() {
+        self.pick_engine((self.active().engine + 1) % 3, w, cx)
+    }
+    fn pick_engine(&mut self, engine: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if engine == self.active().engine {
             return;
         }
-        let was_solr = self.engine == 2;
-        self.engine = (self.engine + 1) % 3;
-        self.clear_password(w, cx);
-        if was_solr != (self.engine == 2) {
-            self.editor.update(cx, |e, cx| {
-                let prev = e.value().to_string();
-                e.set_value(std::mem::replace(&mut self.alternate, prev), w, cx);
-            });
-            self.url.update(cx, |u, cx| {
+        if !self.can_connect(w, cx) || self.active().engine_bound() {
+            return;
+        }
+        let restore = self.tab().editor.focus_handle(cx).is_focused(w)
+            || self.tab().filter.focus_handle(cx).is_focused(w);
+        self.collect_drafts(cx);
+        let space = self.active_mut();
+        space.profile = None;
+        space.dirty = false;
+        space.authority = None;
+        let was_solr = space.engine == 2;
+        space.engine = engine;
+        space.clear_password(w, cx);
+        if was_solr != (space.engine == 2) {
+            for tab in &mut space.tabs {
+                tab.change_language(space.engine == 2, w, cx);
+            }
+            space.url.update(cx, |u, cx| {
                 if matches!(u.value().as_ref(), ENDPOINT | SOLR_ENDPOINT) {
                     u.set_value(if was_solr { ENDPOINT } else { SOLR_ENDPOINT }, w, cx);
                 }
             });
         }
-        self.reset();
-        self.connection = Value::Null;
-        self.target.clear();
-        self.schema = Value::Null;
-        self.schema_error.clear();
-        self.catalog.clear();
-        self.error.clear();
-        self.session = Arc::default();
-        self.generation += 1;
+        space.invalidate_connection(w, cx);
+        if restore {
+            self.tab().editor.update(cx, |e, cx| e.focus(w, cx));
+        }
         cx.notify()
     }
-    fn complete(
+    fn complete<T: Send + 'static>(
         &self,
-        job: tokio::task::JoinHandle<Reply>,
+        job: tokio::task::JoinHandle<Result<T, Value>>,
         w: &Window,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, Reply, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, Value>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         cx.spawn_in(w, async move |this, cx| {
             let reply = job.await.unwrap_or(Err(Value::Null));
@@ -228,190 +279,163 @@ impl Workbench {
         })
         .detach();
     }
-    fn connect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.pending.is_some() {
-            return;
-        }
-        self.generation += 1;
-        self.reset();
-        self.connection = Value::Null;
-        self.catalog.clear();
-        self.target.clear();
-        self.error.clear();
-        self.schema_error.clear();
-        self.schema = Value::Null;
-        self.search.update(cx, |e, cx| e.set_value("", w, cx));
-        let url = self.url.read(cx).value().trim().to_string();
-        let id = format!("window-{}", self.generation);
-        let mut cfg = json!({"connectionId":id,"engineType":ENGINES[self.engine],"url":url});
-        if self.basic {
-            cfg["username"] = self.user.read(cx).value().to_string().into();
-            cfg["password"] = self.password.read(cx).value().to_string().into();
-        }
-        self.clear_password(w, cx);
-        self.busy = true;
-        let session = self.session.clone();
-        self.complete(
-            self.runtime.spawn(async move {
-                let mut conn = session.connect(&cfg.to_string()).await?;
-                let list = session.resources(&id).await?;
-                conn["payload"]["resources"] = list["payload"]["resources"].clone();
-                Ok(conn)
-            }),
-            w,
-            cx,
-            move |s, result, w, cx| {
-                s.busy = false;
-                match result {
-                    Ok(mut data) => {
-                        s.connection = data["payload"].take();
-                        s.catalog = s.connection["resources"]
-                            .take()
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect();
-                        s.form = false;
-                        s.host = url
-                            .split_once("://")
-                            .map(|(_, v)| v.split('/').next().unwrap_or_default())
-                            .unwrap_or_default()
-                            .into();
-                        s.search.update(cx, |e, cx| e.focus(w, cx));
-                        #[cfg(feature = "probe")]
-                        if let Some(probe) = &s.probe {
-                            let target = if probe.manual_input {
-                                "orders"
-                            } else {
-                                "sdbp-orders-a"
-                            };
-                            s.select(target.into(), w, cx);
-                        }
-                    }
-                    Err(v) => {
-                        s.error = public_error(&v);
-                        s.form = true;
-                    }
-                }
-                cx.notify();
-            },
-        );
-        cx.notify()
-    }
     fn select(&mut self, target: String, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.pending.is_some() || !self.catalog.contains(&target) {
+        if self.active().handshake.is_some()
+            || self.confirm.is_some()
+            || self.tab().pending.is_some()
+            || self.composing(w, cx)
+            || !self.active().can_read_target(&target)
+        {
             return;
         }
-        self.generation += 1;
-        let generation = self.generation;
-        self.target = target.clone();
-        self.schema = Value::Null;
-        self.schema_error.clear();
-        self.filter.update(cx, |e, cx| e.set_value("", w, cx));
-        self.reset();
-        self.layout.drawer = false;
-        self.editor.update(cx, |e, cx| e.focus(w, cx));
-        let session = self.session.clone();
-        let id = self.connection["connectionId"]
+        self.active_mut().generation += 1;
+        let generation = self.active().generation;
+        let owner = self.tab().id;
+        self.tab_mut().bind(target.clone(), generation, w, cx);
+        self.tab().editor.update(cx, |e, cx| e.focus(w, cx));
+        self.edited(self.active().id, cx);
+        self.load_schema(owner, generation, target, w, cx);
+    }
+    fn load_schema(
+        &mut self,
+        owner: usize,
+        generation: u64,
+        target: String,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self
+            .spaces
+            .iter()
+            .find(|c| c.tabs.iter().any(|t| t.id == owner))
+        else {
+            return;
+        };
+        let session = ws.session.clone();
+        let id = ws.connection["connectionId"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        self.complete(
-            self.runtime
-                .spawn(async move { session.schema(&id, &target).await }),
-            w,
-            cx,
-            move |s, result, _w, _cx| {
-                if generation != s.generation {
-                    return;
-                }
-                match result {
-                    Ok(mut v) => s.schema = v["payload"].take(),
-                    Err(v) => s.schema_error = public_error(&v),
-                }
-                #[cfg(feature = "probe")]
+        let job = self
+            .runtime
+            .spawn(async move { session.schema(&id, &target).await });
+        if let Some(tab) = self.tabs_mut().find(|t| t.id == owner) {
+            tab.schema_job = Some(job.abort_handle());
+        }
+        self.complete(job, w, cx, move |s, result, _w, _cx| {
+            let Some(tab) = s
+                .tabs_mut()
+                .find(|t| t.id == owner && t.schema_generation == generation)
+            else {
+                return;
+            };
+            tab.schema_job = None;
+            match result {
+                Ok(mut v) => tab.schema = Arc::new(v["payload"].take()),
+                Err(v) => tab.schema_error = public_error(&v),
+            }
+            #[cfg(feature = "probe")]
+            if s.tab().id == owner {
                 s.on_schema(_w, _cx);
-                _cx.notify();
-            },
-        );
+            }
+            _cx.notify();
+        });
         cx.notify();
     }
-    fn fields(&self, cx: &App) -> Vec<&Value> {
-        let search = self.filter.read(cx).value().trim().to_lowercase();
-        self.schema["fields"]
+    fn fields(&self, cx: &App) -> view::Matches {
+        let fields = self.tab().schema["fields"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| {
-                ["name", "type"].iter().any(|k| {
-                    v[*k]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&search)
-                })
+            .map_or(&[][..], Vec::as_slice);
+        let query = self.tab().filter.read(cx).value();
+        view::Matches::matching(fields, &query, |v, q| {
+            ["name", "type"].iter().any(|k| {
+                v[*k]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(q)
             })
-            .collect()
+        })
     }
-    fn insert(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+    fn edit_json(&mut self, field: Option<&str>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().browse.is_some() || self.tab().favorites || self.home {
             return;
         }
-        self.editor.update(cx, |e, cx| {
-            let text = e.value();
-            let prefix = &text[..e.selected_range().start];
-            e.replace(field_token(prefix, name), w, cx);
-            e.focus(w, cx);
+        if self.tab().pending.is_some() || self.composing(w, cx) {
+            return;
+        }
+        let result = self.tab().editor.update(cx, |e, cx| match field {
+            Some(name) => editor::insert_field(e, name, w, cx),
+            None => editor::format_json(e, w, cx),
         });
-        self.reset();
-        self.layout.drawer = false;
+        let tab = self.tab_mut();
+        tab.drawer = false;
+        if tab.filter.focus_handle(cx).is_focused(w) {
+            tab.editor.update(cx, |e, cx| e.focus(w, cx));
+        }
+        match result {
+            Ok(true) => tab.reset(),
+            Ok(false) => {}
+            Err(message) => tab.state = Status::Error(message),
+        }
         cx.notify();
     }
     fn can_run(&self) -> bool {
-        !self.busy
-            && !self.form
-            && !self.target.is_empty()
-            && self.pending.is_none()
-            && self.connection["capabilities"]["documentQuery"] == true
+        !self.home
+            && !self.tab().favorites
+            && self.active().handshake.is_none()
+            && !self.active().form
+            && !self.tab().target.is_empty()
+            && self.running().is_none()
+            && self.confirm.is_none()
+            && self.active().connection["capabilities"]["documentQuery"] == true
     }
     fn run(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_run() || self.composing(w, cx) {
+        if self.panel.is_some() || !self.can_run() || self.composing(w, cx) {
             return;
         }
+        // Programmatic editor updates (including paging) do not emit Change.
+        // Save exactly what is submitted even when a run starts in the same turn.
+        self.edited(self.active().id, cx);
         let start = Instant::now();
-        self.sequence += 1;
-        let sequence = self.sequence;
-        let id = self.connection["connectionId"].as_str().unwrap_or_default();
-        let submitted = self.editor.read(cx).value();
+        self.active_mut().sequence += 1;
+        let sequence = self.active().sequence;
+        let id = self.active().connection["connectionId"]
+            .as_str()
+            .unwrap_or_default();
+        let owner = self.tab().id;
+        let submitted = self.tab().editor.read(cx).value();
         let (body, message) = match request(
             id,
-            &self.target,
-            self.sequence,
-            self.engine == 2,
+            &self.tab().target,
+            sequence,
+            self.active().engine == 2,
             &submitted,
         ) {
             Ok(pair) => pair,
             Err(e) => {
-                self.state = Status::Error(e);
+                self.tab_mut().state = Status::Error(e);
                 cx.notify();
                 return;
             }
         };
-        self.reset();
-        self.state = Status::Running;
-        let session = self.session.clone();
+        self.tab_mut().reset();
+        self.tab_mut().state = Status::Running;
+        let record = self.start_history(cx);
+        let session = self.active().session.clone();
         #[cfg(feature = "probe")]
         let finished = Arc::new(std::sync::OnceLock::new());
         #[cfg(feature = "probe")]
         let worker = finished.clone();
         let job = self.runtime.spawn(async move {
-            let reply = session.query(&body).await;
+            let reply = session.query_with_response(&body).await;
             #[cfg(feature = "probe")]
             let _ = worker.set(Instant::now());
             reply
         });
-        self.pending = Some(Active {
+        self.tab_mut().pending = Some(Active {
+            record,
+            submitted_at: start,
             sequence,
             message,
             abort: job.abort_handle(),
@@ -424,33 +448,7 @@ impl Workbench {
             snapshot_at_stop: false,
         });
         self.complete(job, w, cx, move |s, result, w, cx| {
-            let Some(active) = Active::take_completed(&mut s.pending, sequence, Completion::Join)
-            else {
-                return;
-            };
-            s.restore_editor(&active, w, cx);
-            s.state = if active.stopped {
-                Status::Cancelled
-            } else if s.editor.read(cx).value() != submitted {
-                Status::Error("查询内容已更改，已忽略旧结果".into())
-            } else {
-                match result {
-                    Ok(mut v)
-                        if v["payload"]["requestSeq"] == s.sequence
-                            && v["payload"]["connectionId"] == s.connection["connectionId"]
-                            && v["payload"]["resourceName"] == s.target =>
-                    {
-                        s.grid.solr = s.engine == 2;
-                        s.grid.set(v["payload"].take());
-                        Status::Success
-                    }
-                    Ok(_) => Status::Error("目标不匹配，已忽略结果".into()),
-                    Err(v) => Status::Error(public_error(&v)),
-                }
-            };
-            #[cfg(feature = "probe")]
-            s.sample(&active, "join");
-            cx.notify();
+            s.finish(owner, sequence, Some((result, submitted)), w, cx);
         });
         // Do not flash an empty grid for a fast reply. The request and Esc
         // take effect immediately. A redraw from any other source also sees
@@ -466,25 +464,140 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             delay.await;
             let _ = this.update(cx, |s, cx| {
-                if s.sequence == sequence && s.pending.as_ref().is_some_and(|a| !a.stopped) {
+                if s.tabs_mut()
+                    .find(|t| t.id == owner)
+                    .and_then(|t| t.pending.as_ref())
+                    .is_some_and(|a| a.sequence == sequence && !a.stopped)
+                {
                     cx.notify();
                 }
             });
         })
         .detach();
     }
-    fn restore_editor(&mut self, active: &Active, w: &mut Window, cx: &mut Context<Self>) {
-        if active
-            .snapshot
-            .as_ref()
-            .is_some_and(|e| e.focus_handle(cx).is_focused(w))
-        {
-            self.editor.update(cx, |e, cx| e.focus(w, cx));
+    // The tab ID protects against index shifts. The sequence also guards
+    // against a queued completion from an earlier execution of this tab.
+    fn finish(
+        &mut self,
+        owner: usize,
+        sequence: u64,
+        response: Option<(Result<SearchResponse, Value>, SharedString)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let foreground = self.tab().id == owner;
+        let Some((index, space)) = self
+            .spaces
+            .iter_mut()
+            .enumerate()
+            .find(|(_, space)| space.running() == Some(owner))
+        else {
+            return;
+        };
+        let Some(tab) = space.tabs.iter_mut().find(|t| t.id == owner) else {
+            return;
+        };
+        let via = if response.is_some() {
+            Completion::Join
+        } else {
+            Completion::BeforeDraw
+        };
+        let Some(active) = Active::take_completed(&mut tab.pending, sequence, via) else {
+            return;
+        };
+        if space.closing == Some(owner) {
+            space.closing = None;
+            if let Some(record) = &active.record {
+                self.complete_history(
+                    record,
+                    Outcome::Cancelled,
+                    active.submitted_at.elapsed().as_millis(),
+                    None,
+                    cx,
+                );
+            }
+            self.remove_tab(index, owner, w, cx);
+            return;
         }
-        self.elapsed = active.start.elapsed().as_millis();
+        if foreground
+            && active
+                .snapshot
+                .as_ref()
+                .is_some_and(|e| e.focus_handle(cx).is_focused(w))
+        {
+            tab.editor.update(cx, |e, cx| e.focus(w, cx));
+        }
+        tab.elapsed = active.start.elapsed().as_millis();
+        tab.state = match response {
+            _ if active.stopped => Status::Cancelled,
+            Some((_, submitted)) if tab.editor.read(cx).value() != submitted => {
+                Status::Error("查询内容已更改，已忽略旧结果".into())
+            }
+            Some((
+                Ok(SearchResponse {
+                    envelope: mut v,
+                    original,
+                }),
+                submitted,
+            )) if v["payload"]["requestSeq"] == sequence
+                && v["payload"]["connectionId"] == space.connection["connectionId"]
+                && v["payload"]["resourceName"] == tab.target =>
+            {
+                tab.grid.solr = space.engine == 2;
+                tab.grid.set_response(v["payload"].take(), original);
+                tab.grid.set_paging(&submitted);
+                tab.sample_time = Some(searchdbpad_desktop::query::stamp());
+                Status::Success
+            }
+            Some((Err(v), _)) => Status::Error(public_error(&v)),
+            _ => Status::Error("目标不匹配，已忽略结果".into()),
+        };
+        if let Some(record) = &active.record {
+            let outcome = match tab.state {
+                Status::Success => Outcome::Success,
+                Status::Cancelled => Outcome::Cancelled,
+                _ => Outcome::Failed,
+            };
+            let raw = tab.grid.payload();
+            let hits =
+                (outcome == Outcome::Success).then(|| searchdbpad_desktop::store::HitSummary {
+                    total: raw["total"].as_u64(),
+                    lower_bound: raw["totalRelation"] == "gte",
+                    server_ms: raw["took"].as_u64(),
+                });
+            self.complete_history(
+                record,
+                outcome,
+                active.submitted_at.elapsed().as_millis(),
+                hits,
+                cx,
+            );
+        }
+        #[cfg(feature = "probe")]
+        if foreground {
+            self.sample(
+                &active,
+                if via == Completion::Join {
+                    "join"
+                } else {
+                    "frame"
+                },
+            );
+        }
+        cx.notify();
     }
     fn stop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = self.pending.as_mut().filter(|a| !a.stopped) {
+        self.stop_tab(self.tab().id, w, cx);
+    }
+    fn stop_tab(&mut self, owner: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let space = self.active_mut();
+        if let Some(pending) = space
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == owner)
+            .and_then(|t| t.pending.as_mut())
+            .filter(|a| !a.stopped)
+        {
             pending.start = Instant::now();
             pending.stopped = true;
             #[cfg(feature = "probe")]
@@ -493,7 +606,7 @@ impl Workbench {
             }
             // Stop can precede the transport registering its request. Drop only
             // this task in that race, then wait for completion before enabling Run.
-            if !self
+            if !space
                 .session
                 .cancel(&pending.message)
                 .is_ok_and(|v| v["payload"]["cancelled"] == true)
@@ -504,16 +617,7 @@ impl Workbench {
             // JoinHandle. Check once before drawing that frame, never spin.
             let sequence = pending.sequence;
             cx.on_next_frame(w, move |s, w, cx| {
-                let Some(active) =
-                    Active::take_completed(&mut s.pending, sequence, Completion::BeforeDraw)
-                else {
-                    return;
-                };
-                s.restore_editor(&active, w, cx);
-                s.state = Status::Cancelled;
-                #[cfg(feature = "probe")]
-                s.sample(&active, "frame");
-                cx.notify();
+                s.finish(owner, sequence, None, w, cx);
             });
             #[cfg(feature = "probe")]
             if std::env::var_os("SDBP_GP_EAGER").is_some() {
@@ -523,6 +627,7 @@ impl Workbench {
     }
     fn theme(&mut self, value: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.layout.theme = value;
+        self.store_theme(cx);
         Theme::change(
             match value {
                 1 => ThemeMode::Light,
@@ -532,6 +637,7 @@ impl Workbench {
             Some(w),
             cx,
         );
+        style_fonts(self.ui_font, self.mono, cx);
         cx.notify();
     }
 }
@@ -581,6 +687,7 @@ fn main() {
         #[cfg(feature = "probe")]
         probe::phase("components");
         gpui_component::set_locale("zh-CN");
+        menu::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -592,7 +699,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
             window_min_size: Some(gpui::size(px(620.), px(440.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("SearchDBPad   ·   GPUI 只读预览".into()),
+                title: Some("SearchDBPad   ·   原生工作台".into()),
                 ..Default::default()
             }),
             ..Default::default()

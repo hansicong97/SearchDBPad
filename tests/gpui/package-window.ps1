@@ -1,4 +1,4 @@
-# Invoked only by package-smoke.cjs. The Node driver must be the parent of
+# Invoked only by package-driver.cjs. The Node driver must be the parent of
 # both this process and a freshly launched, uninstrumented preview.
 [CmdletBinding()]
 param(
@@ -6,6 +6,11 @@ param(
   [Parameter(Mandatory)][string]$Executable,
   [Parameter(Mandatory)][ValidateSet('Connect','Select','Run','Results','Close')][string]$Step,
   [Parameter(Mandatory)][string]$OutputDir,
+  [switch]$CheckTabs,
+  [switch]$CheckConnections,
+  [switch]$CheckPrimary,
+  [ValidateSet(0,96,144)][int]$LayoutDpi=0,
+  [ValidateSet(0,1366,1920)][int]$LayoutWidth=0,
   [ValidateSet('elasticsearch','opensearch','solr')][string]$Engine = 'elasticsearch',
   [ValidatePattern('^http://127\.0\.0\.1:[1-9][0-9]{3,4}(/solr)?$')][string]$Endpoint
 )
@@ -25,6 +30,8 @@ public static class PackageWindow {
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int x, y, right, bottom; }
   [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr id);
   [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+  [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
   [DllImport("user32")] public static extern bool GetClientRect(IntPtr h, out Rect r);
   [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int flags);
@@ -57,7 +64,28 @@ if ($Step -eq 'Close') {
 
 $rect = New-Object PackageWindow+Rect
 if (![PackageWindow]::GetClientRect($handle, [ref]$rect)) { throw 'GetClientRect failed.' }
-$scale = [PackageWindow]::GetDpiForWindow($handle) / 96
+$monitorDpi = [PackageWindow]::GetDpiForWindow($handle)
+$scale = $monitorDpi / 96
+if ($LayoutDpi) {
+  $area = (Resolve-Path "$PSScriptRoot\..\..\.orca\gpui-rc2").Path
+  if (!$LayoutWidth -or $Executable -cne "$area\layout\searchdbpad-gpui.exe") { throw 'Expected isolated layout test binary' }
+  $scale = $LayoutDpi / 96
+  $widthPx = [int]($LayoutWidth * $scale)
+  $heightPx = [int]($(if ($LayoutWidth -eq 1366) {768} else {1080}) * $scale)
+  if ($Step -eq 'Connect') {
+    # Keep actual Windows DPI unchanged. Resize the owned client area in pixels.
+    $frame = New-Object PackageWindow+Rect
+    [uint32]$owner = 0
+    [void][PackageWindow]::GetWindowThreadProcessId($handle, [ref]$owner)
+    if ($app.HasExited -or $owner -ne $AppPid -or ![PackageWindow]::GetWindowRect($handle, [ref]$frame)) { throw 'Lost target' }
+    $outerW=$frame.right-$frame.x-$rect.right+$widthPx
+    $outerH=$frame.bottom-$frame.y-$rect.bottom+$heightPx
+    if (![PackageWindow]::SetWindowPos($handle, [IntPtr]::Zero, 10, 10, $outerW, $outerH, 0x14)) { throw 'Resize failed' }
+    Start-Sleep -Milliseconds 450
+    if (![PackageWindow]::GetClientRect($handle,[ref]$rect)) { throw 'Resize result unavailable' }
+  }
+  if ($rect.right -ne $widthPx -or $rect.bottom -ne $heightPx) { throw "Layout wanted $widthPx x $heightPx got $($rect.right) x $($rect.bottom)" }
+}
 $width = $rect.right / $scale
 $height = $rect.bottom / $scale
 if ($width -lt 1040 -or $height -lt 570) { throw 'Expected the initial wide workbench layout.' }
@@ -106,7 +134,41 @@ function Measure-TextChange($before, $after, [double]$y) {
   return $changes
 }
 
-$info = [ordered]@{ step = $Step; width = $rect.right; height = $rect.bottom; scale = $scale }
+# Geometry follows view.rs (54px bar, 49% editor and 4px split), then grid.rs
+# (37px tabs, 30px header, 33px rows, 128px ID and 12px cell padding).
+function Get-PreviewMarkers($rows, [int]$strip = 0) {
+  foreach ($i in 0..3) {
+    $center = 54 + $strip + ($height - 84 - $strip) * 0.49 + 4 + 37 + 30 + $i * 33 + 16.5
+    $red = 0
+    $green = 0
+    for ($y = [int](($center - 7) * $scale); $y -lt ($center + 7) * $scale; $y++) {
+      for ($x = [int](375 * $scale); $x -lt 383 * $scale; $x++) {
+        $p = $rows.GetPixel($x, $y)
+        if ($p.R - $p.G -gt 50 -and $p.R - $p.B -gt 45) { $red++ }
+        if ($p.G - $p.R -gt 50 -and $p.B - $p.R -gt 35) { $green++ }
+      }
+    }
+    if ($red -gt 5 -and !$green) { 'failed' }
+    elseif ($green -gt 5 -and !$red) { 'paid' }
+    else { 'unknown' }
+  }
+}
+
+function Invoke-PreviewTab([int]$x, [string]$image = '') {
+  Invoke-PreviewClick $x 70
+  Start-Sleep -Milliseconds 100
+  $surface = Read-PreviewSurface $image
+  try { Get-PreviewMarkers $surface } finally { $surface.Dispose() }
+}
+
+function Invoke-PreviewConnection([int]$x, [int]$y, [string]$image = '') {
+  Invoke-PreviewClick $x $y
+  Start-Sleep -Milliseconds 150
+  $surface = Read-PreviewSurface $image
+  try { Get-PreviewMarkers $surface 38 } finally { $surface.Dispose() }
+}
+
+$info = [ordered]@{ step = $Step; width = $rect.right; height = $rect.bottom; scale = $scale; monitorDpi = $monitorDpi }
 switch ($Step) {
   'Connect' {
     if (!$Endpoint -or ([uri]$Endpoint).Port -le 1024) { throw 'Expected a disposable loopback endpoint.' }
@@ -120,9 +182,13 @@ switch ($Step) {
     # Find the solid green Connect button in the left pane. The address input
     # center is one Basic row, two gaps and two half-control heights above it.
     $pixels = @(foreach ($y in 225..374) {
-      if (Test-ButtonPixel $initial.GetPixel([int](40 * $scale), [int]($y * $scale))) { $y }
+      # An antialiased letter of “Basic” can match the button color at one
+      # pixel. Require a horizontal band spanning the entire control.
+      if ((Test-ButtonPixel $initial.GetPixel([int](40 * $scale), [int]($y * $scale))) -and
+          (Test-ButtonPixel $initial.GetPixel([int](77 * $scale), [int]($y * $scale))) -and
+          (Test-ButtonPixel $initial.GetPixel([int](190 * $scale), [int]($y * $scale)))) { $y }
     })
-    if ($pixels.Count -lt 25 -or $pixels.Count -gt 35) { throw 'No unique Connect button.' }
+    if ($pixels.Count -lt 25 -or $pixels.Count -gt 35 -or $pixels[-1] - $pixels[0] + 1 -ne $pixels.Count) { throw 'No unique Connect button.' }
     $buttonY = ($pixels[0] + $pixels[-1]) / 2
     $inputY = $buttonY - 82
     $info.inputY = $inputY
@@ -151,7 +217,7 @@ switch ($Step) {
     $initial.Dispose()
     $empty.Dispose()
     $typed.Dispose()
-    if ($info.typed -lt 120 -or $info.changed -lt 40) { throw 'No new address visible. Skipping Connect.' }
+    if ($info.typed -lt 120 -or $info.changed -lt 40) { throw "No new address visible at $inputY with changes $($info.typed), $($info.changed). Skipping Connect." }
     Invoke-PreviewClick 110 $buttonY
   }
   'Select' {
@@ -168,26 +234,9 @@ switch ($Step) {
   }
   'Results' {
     $rows = Read-PreviewSurface "$prefix-results"
-    # Verify the status dots in four successive rows. Geometry follows
-    # view.rs (54px bar, 49% editor and 4px split), then grid.rs
-    # (37px tabs, 30px header, 33px rows, 128px ID and 12px cell padding).
-    $info.markers = @(foreach ($i in 0..3) {
-      $center = 54 + ($height - 84) * 0.49 + 4 + 37 + 30 + $i * 33 + 16.5
-      $red = 0
-      $green = 0
-      for ($y = [int](($center - 7) * $scale); $y -lt ($center + 7) * $scale; $y++) {
-        for ($x = [int](375 * $scale); $x -lt 383 * $scale; $x++) {
-          $p = $rows.GetPixel($x, $y)
-          if ($p.R - $p.G -gt 50 -and $p.R - $p.B -gt 45) { $red++ }
-          if ($p.G - $p.R -gt 50 -and $p.B - $p.R -gt 35) { $green++ }
-        }
-      }
-      if ($red -gt 5 -and !$green) { 'failed' }
-      elseif ($green -gt 5 -and !$red) { 'paid' }
-      else { 'unknown' }
-    })
-    if ($Engine -eq 'solr') {
-      # The synthetic sku identifiers have different lengths. Measure the
+    $info.markers = @(Get-PreviewMarkers $rows)
+    if ($CheckPrimary -or $Engine -eq 'solr') {
+      # The synthetic document identifiers have different lengths. Measure the
       # extent of the actual accent-colored key in column one, excluding the
       # disclosure chevron. This checks visual order without OCR or a clipboard.
       $info.keyExtents = @(foreach ($i in 0..3) {
@@ -203,6 +252,27 @@ switch ($Step) {
       })
     }
     $rows.Dispose()
+    if ($CheckTabs) {
+      # Wide layout: 232px catalog, 4px sash, 191px per tab and 25px close button.
+      # Only the unmodified new tab is closed. Never click a discard prompt.
+      $info.tabs = [ordered]@{
+        created = @(Invoke-PreviewTab 442)
+        first = @(Invoke-PreviewTab 320 "$prefix-tabs")
+        second = @(Invoke-PreviewTab 500)
+        closed = @(Invoke-PreviewTab 605)
+      }
+    }
+    if ($CheckConnections) {
+      # Click the new connection button and the 275px selectors. Never
+      # connect the new form or touch the default endpoint.
+      $newX=if((Get-Item -LiteralPath $Executable).VersionInfo.FileDescription -eq 'SearchDBPad Native'){102}else{44}
+      $info.connections = [ordered]@{
+        created = @(Invoke-PreviewConnection $newX 27)
+        first = @(Invoke-PreviewConnection 107 18 "$prefix-connections")
+        second = @(Invoke-PreviewConnection 355 18)
+        restored = @(Invoke-PreviewConnection 107 18)
+      }
+    }
   }
 }
-$info | ConvertTo-Json -Compress
+$info | ConvertTo-Json -Depth 4 -Compress

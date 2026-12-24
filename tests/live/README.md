@@ -1,79 +1,32 @@
-# Windows workbench checks
+# Windows 原生验收
 
-Run these opt-in checks from the repository root in PowerShell 7 on a Windows x64 desktop with Node.js 20+, npm 10+ and the local Electron runtime. The application and the tests run with the compiled production preload and renderer. Windows are placed off screen and GPU acceleration is disabled. No credentials, existing profile or preconfigured live endpoint are required.
+在仓库根目录用 PowerShell 7、Node 22 和[原生工具链](../../native/gpui-preview/README.md)执行。工作目录和日志使用合成数据。切勿把工作目录指向用户配置或真实服务。
 
 ```powershell
 npm ci
+npm run typecheck
+npm test
 npm run build
-.\tests\live\run-fixtures.ps1
+npm run pack
+npm run dist:win
 ```
 
-## Local engine installations
+typecheck 校验 V1 协议。test 包含协议检查、Node 测试和 Rust 原生测试，需要允许本机回环。pack 生成解包目录。dist:win 生成 NSIS 和便携 ZIP，依据 release/windows/latest.json 核对本次目录和 SHA256SUMS.txt。
 
-Provide the root of an extracted Elasticsearch distribution. The directory name must start with `elasticsearch-6.x.y` or `elasticsearch-8.x.y`. The script checks the version returned by the node. For ES 6 use a recent Java 8 JDK supporting `-XX:ActiveProcessorCount`. For ES 8 use its bundled JDK. Change only these example installation paths and the ports as needed.
+## 隔离桌面
+
+在完成 build 并配置好 Rust、链接器的终端中构建测试数据生成器。单独启动子 shell 以隔离环境变量。界面驱动按逻辑坐标工作，点击前检查窗口尺寸和缩放。
 
 ```powershell
-$es = 'D:\softwarePV\elasticsearch'
-$jdk8 = 'C:\DevelopmentKit\java\jdk8u345-b01'
-$test = '.\tests\live\run-local-es.ps1'
-& $test -Distribution "$es\elasticsearch-6.2.4" -Java8Home $jdk8 -Mode ui -Port 19281
-& $test -Distribution "$es\elasticsearch-6.3.2" -Java8Home $jdk8 -Mode ui -Port 19282
-& $test -Distribution "$es\elasticsearch-6.6.1-tianditu" -Java8Home $jdk8 -Mode ui -Port 19283
-& $test -Distribution "$es\elasticsearch-8.6.1" -Mode ui -Port 19284
-& $test -Distribution "$es\elasticsearch-8.6.1" -Mode auth -Port 19288
+$env:CARGO_TARGET_DIR="$PWD\.orca\windows\out"
+cargo build --manifest-path native/desktop/Cargo.toml --release --locked --example v8-fixture
+pwsh -NoProfile -File tests/gpui/v8-window.ps1 -Width 1366 -Theme light -Steps 'home;100,188;931,537;104,253;browse;335,103;310,148;=status;487,148;=failed;310,182;=amount;476,182;filtered;460,105;dsl;280,105;result;51,254;117,284;saved;117,284;reuse;1207,151;=超时;searched'
+pwsh -NoProfile -File tests/gpui/v8-window.ps1 -Width 800 -Theme dark -Steps 'home;100,188;648,537;104,253;browse;335,103;310,148;=status;487,148;=failed;310,182;=amount;476,182;filtered;460,105;dsl;280,105;result;51,254;117,284;saved;117,284;reuse;641,151;=超时;searched'
+pwsh -NoProfile -File tests/gpui/v8-window.ps1 -Width 1366 -Theme light -Steps '154,66;new;944,144;100,188;930,537;110,220;loading;277,104;cancelled;106,287;error;107,319;empty;107,254;1345,103;info;1208,22;confirm'
 ```
 
-Each run creates its own `.orca/live/sdbp-<random-id>/` directory. The launcher copies JVM flags and logging settings, supplies a separate `ES_PATH_CONF`, data directory, logs and temporary directory, and starts a hidden single node listening on IPv4 loopback. Reserve the chosen HTTP port and the transport port 100 higher. The script checks the random cluster name before creating test data. Only its own launcher tree is stopped in `finally`. Existing services, saved connections and original data directories stay untouched.
+交换 light 和 dark 复测。脚本创建独立目录，启动回环模拟器并截图至 .orca/v8-主题-宽度-步骤.png，同名截图会更新。比对 [V8 计划](../../docs/plans/2026-12-24-v8-native.md)。确认初次请求 size=50，应用筛选后 status 为 failed 且 amount 降序，打开 DSL 不触发搜索，执行后才提交相同条件。检查收藏复用、中文搜索、加载、取消、403、空表和信息栏。字符注入无法验收输入法候选窗。另行手测键盘焦点、读屏、不同 DPI 和安装升级。
 
-To verify the [local Windows preview](../../docs/releases/2026-12-22-phase-one-query-workbench.md), add `-PreviewAsar` to the fixture, workbench, UI or auth command. The same Electron driver then loads the packaged main, preload and renderer inside `release/phase1-preview/win-unpacked/resources/app.asar`. Launching the unpacked and portable executables and checking Windows installation remain separate checks.
+## 独立验证
 
-| Mode | Evidence |
-|---|---|
-| `probe` | Start, check the isolated node identity and version, then stop. |
-| `workbench` (default) | Real Elasticsearch requests through the production IPC bridge. Creates three synthetic order indices, checks discovery, schema, search, error handling, client cancellation, history and draft storage. |
-| `ui` | Adds on-screen controls in a real Electron window, target switching, keyboard execution, light/dark themes, stopping, scoped clear, form replay, restart and preservation of a file with a future schema. A loopback proxy delays a response and simulates one 403 for deterministic UI timing. |
-| `auth` | ES 8 only. Creates a new [local file-realm user](https://www.elastic.co/docs/reference/elasticsearch/command-line-tools/users-command) in the temporary config using a one-time secret passed over standard input. The isolated node uses [single-node security](https://www.elastic.co/docs/deploy-manage/security/set-up-minimal-security). Confirms real 401 and 403 responses, Basic connection tests, an allowed search and redacted history. HTTP on loopback only, no TLS coverage. |
-
-`run-fixtures.ps1` uses a separate `.orca/live/engines-<random-id>/` profile and synthetic HTTP responses for OpenSearch and Solr. It checks the real window, controls, probe failures, a second launch, legacy replay, opt-in after reload, Solr filters and cleanup confirmation. Record this evidence separately from live server runs.
-
-The console prints the run ID and individual checks. Successful runs produce `passed.json`. Additional evidence may include `restart.json`, `unreadable.json`, `native.json` and PNG captures. Generated profiles, authentication files, raw logs and test indices are local only. Keep these directories out of source control and distributions. Retain only reviewed screenshots and reports when sharing evidence. An interrupted run may leave temporary test data on disk.
-
-## Rust comparison
-
-Build the optional [ES 8 read-only probe](../../native/README.md) once before specifying `-NativeProbe`. It accepts only the loopback test cluster and a fixed request. The test compares the resource names, target mapping, request, hit ID, source, sort values, total and relation. The client and probe have different implementations. The comparison excludes elapsed time.
-
-```powershell
-cargo build --manifest-path native/probes/es8-readonly/Cargo.toml --locked
-& $test -Distribution "$es\elasticsearch-8.6.1" -Mode ui -Port 19284 -NativeProbe
-```
-
-## Electron performance comparison
-
-Use the same root dependencies for both builds. The following prepares an isolated v0.4.1 baseline once without checking out another revision in the working tree. It requires commit `2b3d199` locally and an unused `.orca/bench/v041` destination.
-
-```powershell
-$bench = Join-Path (Get-Location) '.orca\bench'
-$baseline = Join-Path $bench 'v041'
-if (Test-Path -LiteralPath $baseline) { throw 'Baseline already exists' }
-New-Item -ItemType Directory -Path $bench -Force | Out-Null
-$archive = Join-Path $bench 'v041.zip'
-git archive --format=zip --output=$archive 2b3d199
-if ($LASTEXITCODE) { throw 'Missing v0.4.1 source' }
-Expand-Archive -LiteralPath $archive -DestinationPath $baseline
-Push-Location -LiteralPath $baseline
-try {
-  node ..\..\..\node_modules\typescript\bin\tsc -p tsconfig.main.json
-  if ($LASTEXITCODE) { throw 'Baseline compilation failed' }
-  node ..\..\..\node_modules\vite\bin\vite.js build
-  if ($LASTEXITCODE) { throw 'Baseline renderer build failed' }
-} finally {
-  Pop-Location
-}
-& $test -Distribution "$es\elasticsearch-8.6.1" -Mode workbench -Port 19286 -Benchmark
-```
-
-For a repeat, run just the last command with both builds prepared. Allow several minutes and avoid competing builds. Five launches per build use fresh profiles and alternate the starting order. The launch interval ends when Monaco accepts focus. The OS disk cache is left in place. On launch five, each build completes three warmups and 30 measured queries, then three warmups and 30 measured cancellations. A readable result requires the hit and the enabled run button. Switching targets cancels both builds under the same conditions. The timer waits for the loading state to end and for the client HTTP connection to close. ES may already have completed the request.
-
-For a focused latency check, append `-LatencyOnly` to `-Benchmark`. This runs just the measurement pair and skips the 60-second idle wait. Exclude these runs from launch and memory comparisons. Both modes record `cancelHttp` for the proxy socket closing, `cancelUi` for the enabled button becoming observable from the main process, and `cancelFrame` for the renderer's own frame interval. The total `cancel` is the slower of the two completion events measured from the main process.
-
-`v041-1.json` through `v041-5.json` and `current-1.json` through `current-5.json` hold measured samples. Report the median, and for queries and cancellations take the 29th sorted observation as P95. Sum the process working sets from `app.getAppMetrics()` after 60 seconds idle. Shared pages may be counted more than once. These numbers describe this Electron comparison only. Clean-machine installation, GPU-on behavior, multi-node clusters, server task cancellation and native application performance need separate verification.
+run-local-es.ps1 仅适用于另行授权的一次性 Elasticsearch 6/8 本地发行目录。-Mode probe 检查协议，-Mode nativeui 使用 tests/native-ui/run.cjs 独立预览驱动。两项均需指定 -Distribution。它们不覆盖 GPUI 实窗，也不证明完整引擎矩阵兼容。

@@ -64,7 +64,31 @@ test('prepares one valid query and caret, then only observes two compositions an
     query: { term: { 'user.profile.delivery.region': '' } }, sort: [{ created_at: 'desc' }]
   })
   assert.deepEqual(caret, { action: 'ui', op: 'caret', index: edit.text.indexOf('""') + 1 })
-  for (const command of poll) assert.deepEqual(command, { action: 'ui', op: 'state' })
+  assert.deepEqual(poll.slice(0, 6).map(item => item.step), [1, 1, 2, 3, 3, 4])
+  for (const command of poll) assert.deepEqual(command, { action: 'ui', op: 'state', step: command.step })
+})
+
+test('another undo before submission allows retry with fresh composition evidence', async t => {
+  const { result } = await exercise(t, [...typing, {}, mark, commit, done])
+  assert.equal(result.status, 'passed')
+  assert.equal(result.extraUndos, 1)
+  assert.equal(result.searches, 1)
+})
+
+test('an extra undo discards earlier marked evidence for the second commit', async t => {
+  const { result } = await exercise(t, [...typing, {}, commit, done])
+  assert.equal(result.reason, 'marked-text-not-observed')
+  assert.equal(result.secondMarked, false)
+  assert.equal(result.fiveExpectedHits, true)
+})
+
+test('early submission still observes the response without crediting the undo sequence', async t => {
+  const { result } = await exercise(t, [commit, run, done])
+  assert.equal(result.status, 'failed')
+  assert.equal(result.reason, 'query-before-confirmed-sequence')
+  assert.equal(result.noQueryDuringComposition, null)
+  assert.equal(result.searches, 1)
+  assert.equal(result.fiveExpectedHits, true)
 })
 
 test('two marked edits, confirmations and undo with zero searches do not imply a query passed', async t => {

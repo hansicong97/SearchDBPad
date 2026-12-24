@@ -1,0 +1,58 @@
+[
+  {
+    "id": "es7",
+    "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-7.17.29-windows-x86_64.zip",
+    "bytes": 320673246,
+    "sha512": "c1405d3a02b833186e7bddc507804bc3d0c56f4b94c3382cbec5d22a2ae726cef7be7feebe5d0bfc6d30bf6d26fce5ab83f21b045da99d2222f9ae285ce2555d",
+    "check": "sha512"
+  },
+  {
+    "id": "es9",
+    "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-9.2.0-windows-x86_64.zip",
+    "bytes": 525065165,
+    "sha512": "9207b0a7ba6696beba964077ef2cb8fa31d87f7c7007ee223fc2a6ca14b57551639768cc49abeff6861315e789b7acd17faeebc5cb9ee45ae5ba866b459ff6d6",
+    "check": "sha512"
+  },
+  {
+    "id": "os1",
+    "url": "https://artifacts.opensearch.org/releases/core/opensearch/1.3.20/opensearch-min-1.3.20-linux-x64.tar.gz",
+    "bytes": 222243736,
+    "sha512": "344d3ebd5ef24109a4f263628d03b7fbbb6c0fa72f9087958cfee2576bece8f2365fc3aaca837832570a59c95dc2966ed37be1d78ca9a5a383057d7ba64640d1",
+    "check": "signature"
+  },
+  {
+    "id": "os2",
+    "url": "https://artifacts.opensearch.org/releases/bundle/opensearch/2.19.3/opensearch-2.19.3-windows-x64.zip",
+    "bytes": 891095480,
+    "sha512": "c92296eb36c8b764d62ee21b765c38881fbdbe50b55edef963208428c6cceb3275a5b8e6c175f9e45661484717d852dca25da773488a3f27e2c4467371acc1d2",
+    "check": "signature"
+  },
+  {
+    "id": "solr8",
+    "url": "https://archive.apache.org/dist/lucene/solr/8.11.4/solr-8.11.4.zip",
+    "bytes": 226902343,
+    "sha512": "5e365e322d5ce8d14ed9c1a3953c9eaf4e866b404e40db1b332bd3e148ed8e52066fab3c8bccc98514a08fb51011dbd364e1f08c1999018a0f0d2c792dde8adb",
+    "check": "sha512"
+  },
+  {
+    "id": "solr9",
+    "url": "https://archive.apache.org/dist/solr/solr/9.9.0/solr-9.9.0-slim.tgz",
+    "bytes": 65479223,
+    "sha512": "0e4011aa1defd4b82e06bddabeb90200168139d26286b70fe81cab8b9020057302e77fabc4c9f63e4e9e7976fad2b8e21a2d22d1d60a12efd5b5f9ed45d697d5",
+    "check": "sha512"
+  },
+  {
+    "id": "es68",
+    "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-6.8.23.zip",
+    "bytes": 149356678,
+    "sha512": "d2abcd2f209dd744dd1c7f8eda2501c2c274b0dc5c7acbcce045d751b00ed6207ab51f148dcfd8173f263dc1251584d0f4c3ac2547d3a7c1e43814d775a061f7",
+    "check": "sha512"
+  },
+  {
+    "id": "os1security",
+    "url": "https://artifacts.opensearch.org/releases/bundle/opensearch/1.3.20/opensearch-1.3.20-linux-x64.tar.gz",
+    "bytes": 442488078,
+    "sha512": "416c83b6a1b45468f27701fd30e48ced6e73b9d456893fb5ea6c3910feb6a35c9d6c19d1a05f919fa5c83082e920b44a85eb73fb1b3c716764361852bbc0ab75",
+    "check": "signature"
+  }
+]

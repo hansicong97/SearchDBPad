@@ -4,7 +4,7 @@
 // JSONL files. No listening socket or DevTools endpoint is needed in the app.
 const assert = require('node:assert/strict')
 const { spawn, execFile } = require('node:child_process')
-const { createHash } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -21,7 +21,7 @@ const {
 assert.match(id, /^sdbp-[a-f0-9]{32}$/)
 assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
 assert.equal(dir.toLowerCase(), path.resolve(__dirname, '../../.orca/live', id).toLowerCase())
-assert.match(mode, /^(smoke|benchmark|desktop|compare|loaded|trace|stress|input|inputcheck)$/)
+assert.match(mode, /^(smoke|benchmark|desktop|compare|loaded|trace|stress|input|inputcheck|paired|crosscheck|cross)$/)
 const input = mode === 'input' || mode === 'inputcheck'
 assert.ok(path.isAbsolute(executable) && fs.statSync(executable).isFile())
 const benchmark = mode === 'benchmark'
@@ -96,10 +96,11 @@ function deadline(promise, label, ms = 15000) {
 
 // Deliberately wait until ES has replied before cancelling. The disconnect
 // only tests the app-to-proxy socket. It says nothing about the ES task.
-let gate, denied = false, large = false
+let gate, mappingGate, denied = false, large = false
+let secondary, unexpectedAuth = false
 const requests = []
 function hold() {
-  assert.ok(!gate && !denied && !large)
+  assert.ok(!gate && !mappingGate && !denied && !large)
   const arrived = Promise.withResolvers()
   const closed = Promise.withResolvers()
   const state = gate = { arrived, closed }
@@ -111,6 +112,26 @@ function hold() {
     },
     get arrived() { return deadline(arrived.promise, 'ES response') },
     get closed() { return deadline(closed.promise, 'client HTTP disconnect', 5000) }
+  }
+}
+
+// Desktop only. Pause one real Mapping reply after ES has finished it,
+// independently of the POST counter and query cancellation measurements.
+function holdMapping() {
+  assert.equal(mode, 'desktop')
+  assert.ok(!gate && !mappingGate && !denied && !large)
+  const arrived = Promise.withResolvers()
+  const finished = Promise.withResolvers()
+  const state = mappingGate = { arrived, finished }
+  return {
+    get arrived() { return deadline(arrived.promise, 'ES Mapping response') },
+    get aborted() { return !!state.aborted },
+    release() {
+      assert.ok(state.release, 'Wait for ES before releasing its Mapping')
+      if (!state.aborted) state.release()
+      state.release = undefined
+      return deadline(finished.promise, 'Mapping response flush', 5000)
+    }
   }
 }
 
@@ -155,6 +176,11 @@ function inputQuery(req, res) {
   })
 }
 const proxy = http.createServer((req, res) => {
+  if (req.headers.authorization) {
+    unexpectedAuth = true
+    req.resume()
+    return res.writeHead(403).end()
+  }
   const search = req.method === 'POST' && /^\/(sdbp-orders-[abc]|orders)\/_search$/.test(req.url)
   if (!search && !(req.method === 'GET' && (req.url === '/' || req.url === '/_cat/indices?format=json&h=index'
     || /^\/(sdbp-orders-[abc]|orders)\/_mapping$/.test(req.url)))) {
@@ -162,7 +188,17 @@ const proxy = http.createServer((req, res) => {
     return res.writeHead(405).end()
   }
   if (input && search) return inputQuery(req, res)
-  const held = search && gate
+  const held = search ? gate : req.url === '/sdbp-orders-c/_mapping' && mappingGate
+  if (held && !search) {
+    mappingGate = undefined
+    res.once('finish', () => held.finished.resolve(now()))
+    res.once('close', () => {
+      if (!res.writableFinished) {
+        held.aborted = true
+        held.finished.resolve(now())
+      }
+    })
+  }
   if (search) {
     gate = undefined
     const record = { path: req.url }
@@ -198,6 +234,85 @@ const proxy = http.createServer((req, res) => {
   req.pipe(upstream)
 })
 
+// A second origin with its own Basic challenge. The random test credential
+// stays in memory and is never forwarded to Elasticsearch. Narrow the catalog
+// at the ES route so the two workspaces cannot share a cached resource list.
+async function secondOrigin() {
+  const secret = randomUUID()
+  const expected = 'Basic ' + Buffer.from('fixture:' + secret).toString('base64')
+  const counts = { searches: 0, authorized: 0, rejected: 0, unexpected: 0 }
+  let pending, reject = false
+  const server = http.createServer((req, res) => {
+    if (req.headers.authorization !== expected || reject) {
+      if (!reject || req.headers.authorization !== expected) counts.unexpected++
+      counts.rejected++
+      req.resume()
+      return res.writeHead(401).end()
+    }
+    counts.authorized++
+    const route = req.url
+    const search = req.method === 'POST' && route === '/orders/_search'
+    const catalog = '/_cat/indices?format=json&h=index'
+    if (!search && !(req.method === 'GET' && ['/', catalog, '/orders/_mapping'].includes(route))) {
+      counts.unexpected++
+      req.resume()
+      return res.writeHead(405).end()
+    }
+    if (search) counts.searches++
+    const held = pending?.route === route ? pending : null
+    if (held) {
+      pending = null
+      res.once('close', () => {
+        if (!res.writableFinished) held.closed.resolve(now())
+      })
+    }
+    const url = route === catalog ? catalog.replace('indices?', 'indices/orders?') : route
+    const upstream = http.request(base + url, {
+      method: req.method, headers: search ? { 'content-type': 'application/json' } : {}
+    }, response => {
+      const chunks = []
+      response.on('data', b => chunks.push(b))
+      response.on('end', () => {
+        const send = () => res.writeHead(response.statusCode, response.headers).end(Buffer.concat(chunks))
+        if (held) {
+          held.send = send
+          held.arrived.resolve({ status: response.statusCode, at: now() })
+        } else send()
+      })
+    })
+    upstream.on('error', () => res.destroy())
+    req.pipe(upstream)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  assert.notEqual(server.address().port, proxy.address().port)
+  return {
+    configure(env) {
+      env.SDBP_GP_SECOND_PORT = String(server.address().port)
+      env.SDBP_GP_TEST_AUTH = secret
+    },
+    verify(files) {
+      for (const file of files) {
+        const data = fs.readFileSync(file)
+        assert.ok(!data.includes(secret) && !data.includes(expected), 'Test credential retained')
+      }
+      assert.ok(!unexpectedAuth && !counts.unexpected)
+    },
+    counts,
+    deny(value) { reject = value },
+    hold(route = '/orders/_search') {
+      assert.ok(!pending)
+      const held = pending = { route, arrived: Promise.withResolvers(), closed: Promise.withResolvers() }
+      return {
+        get arrived() { return deadline(held.arrived.promise, 'second endpoint ' + route) },
+        get closed() { return deadline(held.closed.promise, 'second endpoint disconnect', 5000) },
+        release() { held.send() }
+      }
+    },
+    close() { server.close(); server.closeAllConnections() }
+  }
+}
+
 function checkRequest(before, target, expected) {
   assert.equal(requests.length, before + 1)
   assert.equal(requests[before].path, '/' + target + '/_search')
@@ -213,7 +328,7 @@ async function memory(pid) {
   return tree
 }
 
-async function withWindow(pass, last) {
+async function withWindow(pass, last, program = executable) {
   const folder = path.join(dir, 'gp-' + (mode === 'compare' ? report.variant + '-' : '') + pass)
   fs.mkdirSync(folder)
   const cmd = path.join(folder, 'cmd.jsonl')
@@ -221,6 +336,7 @@ async function withWindow(pass, last) {
   for (const name of [cmd, events]) fs.writeFileSync(name, '', { flag: 'wx' })
   const url = 'http://127.0.0.1:' + proxy.address().port
   const env = { ...process.env, SDBP_GP_DIR: folder, SDBP_GP_URL: url }
+  secondary?.configure(env)
   delete env.SDBP_GP_SERIAL_FONTS
   delete env.SDBP_GP_EAGER
   if (report.variant === 'control') {
@@ -231,8 +347,8 @@ async function withWindow(pass, last) {
   report.disableDirectComposition = env.GPUI_DISABLE_DIRECT_COMPOSITION ?? null
   const log = fs.openSync(path.join(folder, 'app.log'), 'wx')
   const start = now()
-  const child = spawn(executable, [], {
-    cwd: path.dirname(executable), env, stdio: ['ignore', log, log]
+  const child = spawn(program, [], {
+    cwd: path.dirname(program), env, stdio: ['ignore', log, log]
   })
   fs.closeSync(log)
   const exit = once(child, 'exit')
@@ -290,13 +406,14 @@ async function withWindow(pass, last) {
       report.input = await checkInputProbe(send, wait)
     } else if (mode === 'desktop') {
       report.desktop = await require('./desktop.cjs')({
-        pid: child.pid, send, wait, dir, url, sleep, orderBody, searches: () => requests.length, hold,
+        pid: child.pid, send, wait, dir, url, sleep, orderBody, searches: () => requests.length, hold, holdMapping, secondary,
         deny: value => { denied = value }, simulateLarge: value => { large = value }
       })
+      secondary.verify([cmd, events, path.join(folder, 'app.log')])
     } else {
       await measure({ send, wait })
       save()
-      if (benchmark) {
+      if (benchmark || report.measureIdle) {
         console.log('Idle 60 s before process tree measurement')
         const idle = performance.now()
         await sleep(60000)
@@ -305,7 +422,7 @@ async function withWindow(pass, last) {
         report.memory = await memory(child.pid)
         save()
       }
-      await verify({ send, wait })
+      await verify({ send, wait, program })
     }
   } finally {
     if (child.exitCode === null) {
@@ -439,7 +556,7 @@ async function measure({ send, wait }) {
   console.log(report.ms)
 }
 
-async function verify({ send, wait }) {
+async function verify({ send, wait, program }) {
   async function run(target, query, event = 'success') {
     const before = requests.length
     send({ action: 'run', target, body: JSON.stringify(query, null, 2) })
@@ -448,7 +565,11 @@ async function verify({ send, wait }) {
     return result
   }
   const n1 = await run(sample.resourceName, sample.query)
-  assert.deepEqual([n1.total, n1.relation, n1.hits], [1, 'eq', [
+  // Paired runs alternate two feature levels in this process.
+  const extended = /gpui-(?:rc2|replacement)/i.test(program)
+  if (extended) assert.equal(n1.hits[0].index, sample.resourceName)
+  const hits = extended ? n1.hits.map(({ id, fields, sortValues }) => ({ id, fields, sortValues })) : n1.hits
+  assert.deepEqual([n1.total, n1.relation, hits], [1, 'eq', [
     { id: '1', fields: { sku: '000777', status: 'failed', count: 3 }, sortValues: [3] }
   ]])
   report.checks.push('ES 8.6.1: N1 probe ID, fields, sort, total and relation')
@@ -475,11 +596,79 @@ async function verify({ send, wait }) {
   report.samples = { n1, error, empty, orders }
 }
 
+// Four blocks on one node, each build appears once in every launch
+// position. Preserve the regular benchmarks, stress batches and old files.
+async function paired() {
+  const baseDir = path.resolve(__dirname, '../..')
+  assert.ok(!process.env.GPUI_DISABLE_DIRECT_COMPOSITION && !process.env.SDBP_GP_SERIAL_DEVICE)
+  const replacement = path.basename(path.dirname(executable)).toLowerCase() === 'gpui-rc2'
+  const previous = replacement ? '8' : '7'
+  const current = replacement ? 'Rc' : '8'
+  const dirs = { 7: 'gpui-tabs', 8: 'gpui-connections', Rc: 'gpui-rc2' }
+  const old = JSON.parse(fs.readFileSync(path.join(baseDir, 'release', dirs[previous], 'evidence/summary.json')))
+  assert.equal(old.version, '0.5.0-preview.' + previous)
+  const versions = {}
+  for (const version of [previous, current]) {
+    for (const kind of ['stock', 'parallel']) {
+      const program = path.join(baseDir, '.orca', dirs[version],
+        kind === 'stock' ? '' : 'parallel', 'searchdbpad-gpui-probe.exe')
+      const sha256 = createHash('sha256').update(fs.readFileSync(program)).digest('hex')
+      if (version === previous) assert.equal(sha256, old.variants[kind].sha256)
+      versions[kind + version] = { program, sha256 }
+    }
+  }
+  assert.equal(executable.toLowerCase(), versions['stock' + current].program.toLowerCase())
+  const clock = report.clock
+  const plan = require('./paired.cjs').map(label => label.replace(/[78]$/, v => v === '7' ? previous : current))
+  for (const [position, label] of plan.entries()) {
+    const { program, sha256 } = versions[label]
+    const name = 'paired-' + (position + 1)
+    report = { ...begin(name), label, sha256, clock }
+    const before = requests.length
+    await withWindow(position + 1, true, program)
+    report.searchCount = requests.length - before
+    report.complete = true
+    save()
+    console.log('PASS', name, label, 'query P95', report.ms.query.p95, 'cancel P95', report.ms.cancel.p95)
+  }
+}
+
+// Compare both native variants on a single disposable node. Never start a
+// second window while another build is being measured.
+async function cross() {
+  const compare = require('./cross.cjs')
+  const clock = report.clock
+  const pilot = mode === 'crosscheck'
+  const plan = compare.order(pilot)
+  assert.equal(executable.toLowerCase(), compare.program('stock').toLowerCase())
+  assert.ok(!process.env.GPUI_DISABLE_DIRECT_COMPOSITION && !process.env.SDBP_GP_SERIAL_DEVICE)
+  const versions = compare.versions()
+  for (const [i, item] of plan.entries()) {
+    const { variant, round, idle, name } = item
+    console.log('Measuring', name)
+    if (item.native) {
+      const before = requests.length
+      report = { ...begin(name), label: variant, clock, round, measureIdle: idle, sha256: versions[variant] }
+      await withWindow(i + 1, true, compare.program(variant))
+      report.searchCount = requests.length - before
+      assert.equal(report.searchCount, 70)
+      report.complete = true
+      save()
+    }
+    console.log('PASS', name)
+  }
+  assert.deepEqual(compare.versions(), versions)
+  compare.writeManifest(dir, { id, versions, pilot, plan })
+}
+
 async function main() {
   await seed()
   await calibrate()
   proxy.listen(0, '127.0.0.1')
   await once(proxy, 'listening')
+  if (mode === 'paired') return paired()
+  if (mode === 'cross' || mode === 'crosscheck') return cross()
+  if (mode === 'desktop') secondary = await secondOrigin()
   const attempts = benchmark || mode === 'compare' || mode === 'trace' ? 5 : 1
   const clock = report.clock
   const series = mode === 'compare'
@@ -504,4 +693,4 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1 })
-  .finally(() => { proxy.close(); proxy.closeAllConnections() })
+  .finally(() => { secondary?.close(); proxy.close(); proxy.closeAllConnections() })

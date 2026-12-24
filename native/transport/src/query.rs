@@ -36,6 +36,10 @@ fn elastic_query(body: &Value) -> Check<()> {
 }
 
 fn elastic_result(raw: &Value) -> Check<QueryResult> {
+    elastic_hits(raw, false)
+}
+
+fn elastic_hits(raw: &Value, allow_missing_id: bool) -> Check<QueryResult> {
     if raw["timed_out"] == true {
         return Err(Code::Timeout);
     }
@@ -60,7 +64,11 @@ fn elastic_result(raw: &Value) -> Check<QueryResult> {
     }
     let mut hits = vec![];
     for row in data["hits"].as_array().ok_or(Code::ParseError)? {
-        let id = row["_id"].as_str().ok_or(Code::ParseError)?.to_owned();
+        let id = match row.get("_id") {
+            Some(Value::String(id)) => Some(id.clone()),
+            None if allow_missing_id && row.is_object() => None,
+            _ => return Err(Code::ParseError),
+        };
         let fields = if row["_source"].is_null() {
             wire::Object::new()
         } else {
@@ -76,7 +84,7 @@ fn elastic_result(raw: &Value) -> Check<QueryResult> {
             }
         };
         hits.push(Hit {
-            id: Some(id),
+            id,
             fields,
             sort_values,
         });
@@ -91,7 +99,7 @@ fn elastic_result(raw: &Value) -> Check<QueryResult> {
 
 // Repeated fq values are emitted in the original order. There is no qt,
 // arbitrary parameter passthrough, JSON request override or update path.
-fn solr_params(body: &Value) -> Check<Vec<(String, String)>> {
+pub(crate) fn solr_params(body: &Value) -> Check<Vec<(String, String)>> {
     let mut params = vec![("wt".into(), "json".into())];
     for (key, v) in body.as_object().ok_or(Code::InvalidRequest)? {
         match key.as_str() {
@@ -158,7 +166,11 @@ fn solr_result(raw: &Value, unique_key: Option<&str>) -> Check<QueryResult> {
 }
 
 impl Server {
-    pub(crate) async fn query(&self, request: &QueryRequest) -> Reply {
+    pub(crate) async fn query(
+        &self,
+        request: &QueryRequest,
+        capture: Option<&mut String>,
+    ) -> Reply {
         let fail = |code| error(code, Op::Query);
         let body = request
             .checked_query(&self.metadata, &self.manifest)
@@ -169,7 +181,14 @@ impl Server {
             .resource_name
             .as_deref()
             .ok_or_else(|| fail(Code::InvalidRequest))?;
-        self.resource(name)?;
+        self.read_target(name)?;
+        #[cfg(feature = "desktop")]
+        if self.access.desktop {
+            return self.extended(request, name, body, capture).await;
+        }
+        if capture.is_some() {
+            return Err(fail(Code::UnsupportedCapability));
+        }
         let result = if self.solr() {
             let params = solr_params(&body).map_err(fail)?;
             let req = self.get(&format!("/{name}/select")).query(&params);
@@ -183,6 +202,168 @@ impl Server {
         }
         .map_err(fail)?;
         result.into_message(request).map(to_json).map_err(public)
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn desktop_filter(body: &Value) -> Check<()> {
+    if crate::desktop::unresolved(body) {
+        return Err(Code::InvalidRequest);
+    }
+    let mut core = Value::Object(serde_json::Map::new());
+    for (key, value) in body.as_object().ok_or(Code::InvalidRequest)? {
+        let ok = match key.as_str() {
+            "aggs" | "aggregations" | "highlight" | "script_fields" | "suggest"
+            | "runtime_mappings" | "collapse" | "rescore_query" => value.is_object(),
+            "track_total_hits" => value.is_boolean() || value.is_u64(),
+            "explain" | "profile" | "version" | "seq_no_primary_term" | "track_scores" => {
+                value.is_boolean()
+            }
+            "fields" | "stored_fields" | "docvalue_fields" | "rescore" | "indices_boost"
+            | "stats" | "knn" => value.is_object() || value.is_array() || value.is_string(),
+            _ => {
+                core[key] = value.clone();
+                true
+            }
+        };
+        if !ok {
+            return Err(Code::InvalidRequest);
+        }
+    }
+    elastic_query(&core)
+}
+
+// The desktop can show the original numeric token alongside a safe table
+// projection. Change only integers that are exact in serde_json but unsafe
+// on the V1 f64 boundary. Never use this transform on requests or mutations.
+#[cfg(feature = "desktop")]
+fn project_integers(data: &mut Value) -> bool {
+    use searchdbpad_core::request::MAX_SAFE_INTEGER;
+    match data {
+        Value::Number(n)
+            if n.as_u64().is_some_and(|v| v > MAX_SAFE_INTEGER)
+                || n.as_i64()
+                    .is_some_and(|v| v.unsigned_abs() > MAX_SAFE_INTEGER) =>
+        {
+            *data = Value::String(n.to_string());
+            true
+        }
+        Value::Array(list) => list
+            .iter_mut()
+            .fold(false, |changed, v| project_integers(v) | changed),
+        Value::Object(map) => map
+            .values_mut()
+            .fold(false, |changed, v| project_integers(v) | changed),
+        _ => false,
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl Server {
+    async fn extended(
+        &self,
+        request: &QueryRequest,
+        name: &str,
+        mut body: Value,
+        capture: Option<&mut String>,
+    ) -> Reply {
+        let fail = |code| error(code, Op::Query);
+        let mut extras = serde_json::Map::new();
+        let mut highlights = Vec::new();
+        let show_original = capture.is_some();
+        let mut large_integer = false;
+        let result = if self.solr() {
+            let params = solr_params(&body).map_err(fail)?;
+            let unique = self.unique_keys.lock().unwrap().get(name).cloned();
+            let mut raw = self
+                .read_json(
+                    self.get(&format!("/{name}/select")).query(&params),
+                    Op::Query,
+                    capture,
+                )
+                .await?;
+            if let Some(docs) = raw["response"]["docs"].as_array_mut() {
+                for d in docs {
+                    // A Solr version is an opaque 64-bit token, never a JS number.
+                    if let Some(version) = d.get_mut("_version_").filter(|v| v.is_number()) {
+                        *version = Value::String(version.to_string());
+                    }
+                    if show_original {
+                        large_integer |= project_integers(d);
+                    }
+                }
+            }
+            solr_result(&raw, unique.as_deref())
+        } else {
+            desktop_filter(&body).map_err(fail)?;
+            if self.es6() {
+                body.as_object_mut().unwrap().remove("track_total_hits");
+            }
+            let mut raw = self
+                .read_json(self.search(name, &body), Op::Query, capture)
+                .await?;
+            let untracked = body["track_total_hits"] == false && raw["hits"]["total"].is_null();
+            if untracked {
+                let returned = raw["hits"]["hits"]
+                    .as_array()
+                    .ok_or_else(|| fail(Code::ParseError))?
+                    .len();
+                // The number of rows returned is a conservative lower bound,
+                // even with search_after. Do not invent an exact total.
+                raw["hits"]["total"] = serde_json::json!({"value": returned, "relation": "gte"});
+            }
+            if let Some(hits) = raw["hits"]["hits"].as_array_mut() {
+                for hit in hits {
+                    if show_original {
+                        large_integer |= project_integers(hit);
+                    }
+                    let mut fields = serde_json::Map::new();
+                    for (key, dest) in [
+                        ("_index", "index"),
+                        ("_type", "type"),
+                        ("_score", "score"),
+                        ("highlight", "highlight"),
+                        ("fields", "storedFields"),
+                        ("inner_hits", "innerHits"),
+                        ("_explanation", "explanation"),
+                        ("_version", "version"),
+                        ("_seq_no", "sequence"),
+                        ("_primary_term", "primaryTerm"),
+                    ] {
+                        if let Some(v) = hit.get_mut(key) {
+                            fields.insert(dest.to_owned(), v.take());
+                        }
+                    }
+                    if !hit["_source"].is_object() {
+                        fields.insert("sourceUnavailable".into(), true.into());
+                    }
+                    highlights.push(fields);
+                }
+            }
+            for key in ["aggregations", "suggest", "profile"] {
+                if let Some(v) = raw.get_mut(key) {
+                    extras.insert(key.to_owned(), v.take());
+                }
+            }
+            let metadata_off = body["stored_fields"] == "_none_"
+                || body["stored_fields"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|x| x == "_none_"));
+            elastic_hits(&raw, metadata_off)
+        }
+        .map_err(fail)?;
+        if large_integer {
+            extras.insert("integerText".into(), true.into());
+        }
+        let mut response = to_json(result.into_message(request).map_err(public)?);
+        let payload = &mut response["payload"];
+        if let Some(hits) = payload["hits"].as_array_mut() {
+            for (hit, extra) in hits.iter_mut().zip(highlights) {
+                hit.as_object_mut().unwrap().extend(extra);
+            }
+        }
+        payload.as_object_mut().unwrap().extend(extras);
+        Ok(response)
     }
 }
 

@@ -1,0 +1,21 @@
+[package]
+name = "searchdbpad-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+searchdbpad-transport = { path = "../transport", features = ["desktop"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+zeroize = "1"
+time = { version = "0.3", features = ["parsing"] }
+csv = "1.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }

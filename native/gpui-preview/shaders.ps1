@@ -1,5 +1,5 @@
 # Dot source before cargo build when fxc.exe isn't available.
-param([string]$Destination = "$PSScriptRoot\..\..\.orca\gpui\shaders")
+param([string]$Destination = "$PSScriptRoot\..\..\.orca\gpui\shaders", [switch]$ReuseIdentical)
 $ErrorActionPreference = 'Stop'
 $renderer = Get-Item "$env:CARGO_HOME\registry\src\*\gpui_renderer_d3d11-0.3.0\src\shaders.hlsl"
 if (@($renderer).Count -ne 1) { throw 'Fetch the locked Windows dependencies into one Cargo registry first' }
@@ -44,7 +44,11 @@ foreach ($part in 'quad','opaque_quad','shadow','path_tile','underline','monochr
         $entry = $part + $(if ($stage -eq 'vs') { '_vertex' } else { '_fragment' })
         $code = [WorkbenchShader]::Compile($bytes,$entry,$stage+'_4_1')
         if ([Text.Encoding]::ASCII.GetString($code,0,4) -ne 'DXBC') { throw "Missing bytecode for $entry" }
-        [IO.File]::WriteAllBytes((Join-Path $folder.FullName ($part+'_'+$stage+'.cso')), $code)
+        $shaderPath = Join-Path $folder.FullName ($part+'_'+$stage+'.cso')
+        # Cargo watches shader mtimes. Preserve them for byte-identical output.
+        if ($ReuseIdentical -and [IO.File]::Exists($shaderPath) -and
+            [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($shaderPath),[byte[]]$code)) { continue }
+        [IO.File]::WriteAllBytes($shaderPath, $code)
     }
 }
 $env:GPUI_SHADERS_DIR = $folder.FullName

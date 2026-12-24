@@ -1,3 +1,5 @@
+> 当前实现见 [V8 原生工作台](plans/2026-12-24-v8-native.md)。下文保留早期规划，启动与测试请使用 [README](../README.zh-CN.md)。
+
 # SearchDBPad 项目整体分析
 
 更新时间：2026-10-17

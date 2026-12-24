@@ -117,7 +117,7 @@ function summarize(run) {
   return result
 }
 
-function screenshots({ desktop, id, raw, sha256 }) {
+function screenshots({ desktop, id, raw, sha256 }, folder = 'desktop') {
   assert.deepEqual(desktop.attention, [])
   assert.deepEqual(desktop.order.ids, orderIds)
   assert.equal(desktop.reuse.after - desktop.reuse.before, 1)
@@ -131,45 +131,48 @@ function screenshots({ desktop, id, raw, sha256 }) {
     assert.match(file, /^gp-[\w-]+\.png$/)
     const image = fs.readFileSync(path.join(live(id), file))
     assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], pixels)
-    files.set('desktop/' + file, image)
+    files.set(folder + '/' + file, image)
   }
   return { id, raw, sha256, ...desktop }
 }
 
-function localId(tag) {
-  const log = fs.readFileSync(path.join(root, '.orca/gpui-cancel', tag + '.log'), 'utf8')
+function localId(tag, cache = path.join(root, '.orca/gpui-cancel')) {
+  const log = fs.readFileSync(path.join(cache, tag + '.log'), 'utf8')
   const id = log.match(/^START .*run=(sdbp-[\da-f]{32})\r?$/m)?.[1]
   assert.ok(id && log.includes('STOP 8.6.1 run=' + id) && /^PASS /m.test(log) && !/^CHECK /m.test(log), tag)
   return id
 }
 
-function viewer(report) {
-  const chart = (title, sample) => {
-    const { cancellations } = JSON.parse(files.get(sample.raw))
-    const rows = cancellations.map(({ group, ui, http, ms, timeline }, i) =>
-      ({ index: i + 1, group, ui, http, ms, timeline }))
-    return { title, total: sample.total, groups: sample.groups, rows }
-  }
-  const list = [chart('旧版历史', report.historical), chart('旧版复测', report.baseline),
-    ...report.runs.map((r, i) => chart('新版并行 ' + (i + 1), r))]
-  if (report.stock) list.push(chart('新版常规', report.stock))
-  const payload = {
-    list, pooled: report.pooled, editor: report.benchmark.launch.editorMs.median,
-    shots: report.desktop.captures.map(c => c.file)
-  }
+function chart(title, sample) {
+  const { cancellations } = JSON.parse(files.get(sample.raw))
+  const rows = cancellations.map(({ group, ui, http, ms, timeline }, i) =>
+    ({ index: i + 1, group, ui, http, ms, timeline }))
+  return { title, total: sample.total, groups: sample.groups, rows }
+}
+
+function viewer({ historical, baseline, runs, stock, pooled, benchmark, desktop }) {
+  const list = [chart('旧版历史', historical), chart('旧版复测', baseline),
+    ...runs.map((r, i) => chart('新版并行 ' + (i + 1), r))]
+  if (stock) list.push(chart('新版常规', stock))
+  return render({ list, pooled, editor: benchmark.launch.editorMs.median, shots: desktop.captures.map(c => c.file) })
+}
+
+function render(payload) {
   return fs.readFileSync(path.join(__dirname, 'cancel.html'), 'utf8')
     .replace('__SDBP_DATA__', () => JSON.stringify(payload).replaceAll('<', '\\u003c'))
 }
 
-function packageChecks(prefix, folder, expected) {
-  const cache = path.join(root, '.orca/gpui-cancel')
-  const bin = path.join(output, '..', prefix ? 'parallel' : '')
+function packageChecks(prefix, folder, expected, {
+  cache = path.join(root, '.orca/gpui-cancel'), dist = path.dirname(output),
+  smoke = path.join(root, '.orca/gpui'), tabs = false, connections = false
+} = {}) {
+  const bin = path.join(dist, prefix ? 'parallel' : '')
   const exe = hash(fs.readFileSync(path.join(bin, 'searchdbpad-gpui.exe')))
   for (const [tag, name] of [['MockES','package-smoke.json'],['MockEngines','package-engines.json']]) {
     const log = fs.readFileSync(path.join(cache, prefix + tag + '.log'), 'utf8')
     const dir = log.match(/\\(package-[\w-]+)\r?$/m)[1]
     const copy = file => {
-      const data = fs.readFileSync(path.join(root, '.orca/gpui', dir, file))
+      const data = fs.readFileSync(path.join(smoke, dir, file))
       files.set('package/' + folder + '/' + file, data)
       return data
     }
@@ -178,19 +181,38 @@ function packageChecks(prefix, folder, expected) {
     for (const c of cases) {
       assert.equal(c.sha256, exe)
       assert.equal(c.exitCode, 0)
-      copy((c.engine === 'elasticsearch' ? 'package' : c.engine) + '-results.png')
+      const stem = c.engine === 'elasticsearch' ? 'package' : c.engine
+      copy(stem + '-results.png')
+      if (tabs) {
+        const { markers, tabs: changes } = c.native.at(-1)
+        assert.deepEqual(markers, ['failed', 'paid', 'failed', 'paid'])
+        assert.deepEqual(changes.first, markers)
+        assert.deepEqual(changes.closed, markers)
+        assert.deepEqual(changes.created, Array(4).fill('unknown'))
+        assert.deepEqual(changes.second, changes.created)
+        assert.equal(c.requests.length, 4)
+        copy(stem + '-tabs.png')
+        if (connections) {
+          const state = c.native.at(-1).connections
+          assert.deepEqual(state, { created: changes.created, first: markers, second: changes.created, restored: markers })
+          copy(stem + '-connections.png')
+        }
+      }
     }
   }
-  const input = fs.readFileSync(path.join(live(localId(prefix + 'InputCheck')), 'gp-inputcheck.json'))
+  const id = localId(prefix + 'InputCheck', cache)
+  const input = fs.readFileSync(path.join(live(id), 'gp-inputcheck.json'))
   const parsed = JSON.parse(input)
+  assert.ok(id === parsed.id && parsed.variant === 'inputcheck' && parsed.input.status === 'passed')
   assert.ok(parsed.complete && parsed.sha256 === expected && parsed.input.samples.at(-1).matches)
   assert.equal(parsed.searchCount, 1)
   files.set('raw/' + folder + '-inputcheck.json', input)
+  return parsed
 }
 
 function main(args) {
   const local = args.length === 1 && args[0] === '--local'
-  if (local) args = ['oldStress', 'AltBenchmark', 'AltDesktop', 'AltStress', 'AltStress2', 'AltStress3'].map(localId)
+  if (local) args = ['oldStress', 'AltBenchmark', 'AltDesktop', 'AltStress', 'AltStress2', 'AltStress3'].map(tag => localId(tag))
   assert.ok(args.length >= 4, 'Usage: node tests/gpui/cancel-report.cjs OLD_STRESS BENCHMARK DESKTOP STRESS [STRESS ...]')
   for (const id of args) assert.match(id, /^sdbp-[a-f0-9]{32}$/)
   assert.equal(new Set(args).size, args.length, 'Duplicate run ID')
@@ -218,19 +240,26 @@ function main(args) {
     packageChecks('Alt', 'parallel', current)
   }
   files.set('index.html', viewer(report))
-  report.files = Object.fromEntries(Array.from(files, ([name, bytes]) => [name, hash(bytes)]))
-  // Do all validation before writing any evidence. Leave unrelated files in place.
-  files.set('summary.json', JSON.stringify(report, null, 2) + '\n')
-  for (const [name, bytes] of files) {
-    const destination = path.join(output, name)
-    fs.mkdirSync(path.dirname(destination), { recursive: true })
-    fs.writeFileSync(destination, bytes)
-  }
-  console.log('Verified', files.size, 'files in', output)
+  save(report, output)
   for (const key of ['historical', 'baseline', 'benchmark', 'pooled']) {
     const { n, median, p95, max, over20 } = report[key].total
     console.log(key, { n, median, p95, max, over20 })
   }
 }
 
-main(process.argv.slice(2))
+function save(report, output) {
+  report.files = Object.fromEntries(Array.from(files, ([name, bytes]) => [name, hash(bytes)]))
+  // Do all validation before writing any evidence. Leave unrelated files in place.
+  files.set('summary.json', JSON.stringify(report, null, 2) + '\n')
+  for (const [name, bytes] of files) {
+    const destination = path.join(output, name)
+    if (fs.existsSync(destination) && hash(fs.readFileSync(destination)) === hash(bytes)) continue
+    fs.mkdirSync(path.dirname(destination), { recursive: true })
+    fs.writeFileSync(destination, bytes)
+  }
+  console.log('Verified', files.size, 'files in', output)
+}
+
+module.exports = { files, hash, probe, load, summarize, cancellations, screenshots, localId, packageChecks, stats,
+  chart, render, save }
+if (require.main === module) main(process.argv.slice(2))

@@ -1,0 +1,14 @@
+{
+  "identifier": "workbench",
+  "description": "Local, single-window read-only search and native menu notifications",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connect",
+    "allow-resources",
+    "allow-schema",
+    "allow-query",
+    "allow-cancel",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

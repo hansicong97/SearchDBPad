@@ -15,7 +15,7 @@ module.exports = async function inputSession({ send, wait, searches, sleep }) {
     firstMarked: false, firstCommit: false, returnedToEmpty: false,
     secondMarked: false, secondCommit: false, fiveExpectedHits: false,
     noQueryDuringComposition: null,
-    attempts: 0, searches: 0
+    attempts: 0, searches: 0, extraUndos: 0
   }
   function finish(status, reason) {
     result.status = status
@@ -47,19 +47,24 @@ module.exports = async function inputSession({ send, wait, searches, sleep }) {
     console.log('候选窗、输入法名称和实际按键需要人工确认。可关窗结束，最多等待 3 分钟。')
     const deadline = performance.now() + limit
     let stable = 0
+    let missingUndo = false
     for (let i = 0; i < limit / interval && performance.now() < deadline; i++) {
       await sleep(interval)
-      const sample = await ui('state')
+      const step = result.secondCommit ? 4 : result.returnedToEmpty ? 3 : result.firstCommit ? 2 : 1
+      const sample = await ui('state', { step })
       if (!valid(sample)) return finish('incomplete', 'unexpected-editor')
       const count = searches()
       if (!Number.isSafeInteger(count) || count < 0) return finish('incomplete', 'missing-request-count')
       result.attempts = sample.sequence
       result.searches = count
       if (count || sample.sequence || sample.state !== 'idle') {
-        if (!result.secondCommit || sample.composing || sample.input !== 'expected') {
+        if (sample.composing || sample.input !== 'expected' || !result.firstCommit) {
           result.noQueryDuringComposition = false
           return finish('failed', 'query-before-confirmed-sequence')
         }
+        // If a user ran the committed text without the full undo sequence,
+        // still observe the actual result. This cannot pass the strict check.
+        if (!result.secondCommit) missingUndo = true
         if (count > 1 || sample.sequence > 1) return finish('failed', 'repeated-query')
         if (sample.state === 'error' || sample.state === 'cancelled') return finish('failed', 'query-not-completed')
         if (sample.state !== 'success') continue
@@ -67,8 +72,19 @@ module.exports = async function inputSession({ send, wait, searches, sleep }) {
         result.fiveExpectedHits = true
         // Continue observing briefly so an accidental second run cannot pass.
         if (++stable < 6) continue
+        if (missingUndo) return finish('failed', 'query-before-confirmed-sequence')
         if (!result.firstMarked || !result.secondMarked) return finish('incomplete', 'marked-text-not-observed')
         return finish('passed', 'editor-sequence-and-one-query')
+      }
+      if (result.secondCommit && !sample.composing && sample.input === 'empty') {
+        // A second undo before any request is recoverable. Do not credit
+        // the removed composition as evidence for the submitted text.
+        result.extraUndos++
+        result.secondCommit = false
+        result.secondMarked = false
+        result.noQueryDuringComposition = null
+        console.log('已再次恢复为空，请重新组词并确认后运行。')
+        continue
       }
       if (result.secondCommit && (sample.composing || sample.input !== 'expected')) {
         return finish('incomplete', 'changed-after-final-confirmation')

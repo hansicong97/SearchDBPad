@@ -25,6 +25,21 @@ pub fn field_token(prefix: &str, name: &str) -> String {
     }
 }
 
+pub const MAX_BODY: usize = 256 * 1024;
+
+fn parsed_body(text: &str) -> Result<Value, String> {
+    if text.len() > MAX_BODY {
+        return Err("查询超过 256 KiB".into());
+    }
+    parse_input(text)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| "查询需为完整 JSON 对象，请检查语法、重复键或数字精度".into())
+}
+pub fn validate_body(text: &str) -> Result<(), String> {
+    parsed_body(text).map(|_| ())
+}
+
 pub fn request(
     id: &str,
     target: &str,
@@ -33,11 +48,8 @@ pub fn request(
     text: &str,
 ) -> Result<(String, String), String> {
     // Validate before embedding, leaving the original tokens intact for N2.
-    if text.len() > 256 * 1024 {
-        return Err("查询超过 256 KiB".into());
-    }
-    if !parse_input(text).is_ok_and(|v| v.is_object()) {
-        return Err("查询需为完整 JSON 对象，请检查语法、重复键或数字精度".into());
+    if searchdbpad_transport::desktop::unresolved(&parsed_body(text)?) {
+        return Err("查询含未填写参数，请先在「查询模板」中生成请求".into());
     }
     let mut key = json!({"connectionId":id, "resourceName":target, "requestSeq":seq});
     let cancel = json!({"version":1,"kind":"cancel","payload":key}).to_string();
@@ -54,9 +66,11 @@ pub fn public_error(reply: &Value) -> String {
     let code = reply["payload"]["code"].as_str().unwrap_or("unknown");
     let message = match code {
         "forbidden" | "permission_denied" => "无权访问，请检查资源权限",
-        "unauthorized" | "authentication_failed" => "认证失败，请检查账号",
-        "invalid_request" => "参数不符合只读查询约束",
-        "network_error" => "无法连接，请检查地址与服务状态",
+        "unauthorized" | "authentication_failed" | "auth_failed" => {
+            "认证或权限不足，请核对账号、密码和访问授权"
+        }
+        "invalid_request" => "参数不符合当前操作要求，请核对目标、字段和 JSON",
+        "network_error" => "无法连接，请检查地址、服务状态和 HTTPS 证书",
         _ => reply["payload"]["message"]
             .as_str()
             .unwrap_or("请求失败，请重试"),

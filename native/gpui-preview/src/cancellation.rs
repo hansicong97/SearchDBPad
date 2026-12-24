@@ -4,6 +4,8 @@ use tokio::runtime::Builder;
 
 fn pending(sequence: u64, abort: tokio::task::AbortHandle) -> Active {
     Active {
+        record: None,
+        submitted_at: Instant::now(),
         sequence,
         message: String::new(),
         abort,

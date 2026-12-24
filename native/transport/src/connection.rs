@@ -20,7 +20,9 @@ pub(crate) struct Server {
     pub(crate) manifest: CapabilityManifest,
     pub(crate) kind: &'static str,
     pub(crate) unique_keys: Mutex<BTreeMap<String, String>>,
-    client: Client,
+    #[cfg(feature = "desktop")]
+    pub(crate) access: crate::desktop::Access,
+    pub(crate) client: Client,
     auth: Option<(String, String)>,
 }
 
@@ -81,8 +83,70 @@ fn http(status: u16, op: Op) -> Value {
     e
 }
 
+fn remote_http(url: &Url) -> bool {
+    url.scheme() == "http" && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+}
+
+#[cfg(feature = "desktop")]
+pub fn requires_http_confirmation(endpoint: &str) -> bool {
+    Url::parse(endpoint).is_ok_and(|url| remote_http(&url))
+}
+
+/// Extra HTTPS trust for one desktop connection attempt, consumed by the
+/// session and never accepted as part of the JSON credentials / N2 protocol.
+#[cfg(feature = "desktop")]
+pub struct SessionRoot {
+    endpoint: String,
+    certificate: reqwest::Certificate,
+}
+#[cfg(feature = "desktop")]
+impl SessionRoot {
+    pub fn from_der(endpoint: &str, bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > 65536 || Url::parse(endpoint).ok()?.scheme() != "https"
+        {
+            return None;
+        }
+        Some(Self {
+            endpoint: endpoint.to_owned(),
+            certificate: reqwest::Certificate::from_der(bytes).ok()?,
+        })
+    }
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+}
+
 impl Server {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn with_root(input: &str, root: SessionRoot) -> Result<Self, Value> {
+        let mut server = Self::new(input)?;
+        if server.metadata.endpoint() != root.endpoint {
+            return Err(error(Code::InvalidRequest, Op::Connection));
+        }
+        server.client = Self::client(Some(root.certificate))?;
+        Ok(server)
+    }
+
+    fn client(root: Option<reqwest::Certificate>) -> Result<Client, Value> {
+        let mut builder = Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(30))
+            .http1_only();
+        if let Some(cert) = root {
+            builder = builder.add_root_certificate(cert);
+        }
+        builder.build().map_err(|e| network(e, Op::Connection))
+    }
+
     pub(crate) fn new(input: &str) -> Result<Self, Value> {
+        Self::with_confirmation(input, None)
+    }
+
+    // Out-of-band approval must match the complete validated URL, including
+    // any proxy prefix. Even approved remote HTTP cannot carry credentials.
+    pub(crate) fn with_confirmation(input: &str, approved: Option<&str>) -> Result<Self, Value> {
         let invalid = || error(Code::InvalidRequest, Op::Connection);
         let parsed = parse(input)?;
         let data = parsed.as_object().ok_or_else(invalid)?;
@@ -120,24 +184,17 @@ impl Server {
         info.engine_type = Some(field("engineType")?.into());
         let metadata = info.normalize().map_err(public)?;
         let url = Url::parse(metadata.endpoint()).map_err(|_| invalid())?;
-        if url.scheme() != "https"
-            && !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
-        {
+        if remote_http(&url) && (auth.is_some() || approved != Some(metadata.endpoint())) {
             return Err(invalid());
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(30))
-            .http1_only()
-            .build()
-            .map_err(|e| network(e, Op::Connection))?;
+        let client = Self::client(None)?;
         Ok(Self {
             manifest: manifest(metadata.engine_type()),
             metadata,
             client,
             auth,
+            #[cfg(feature = "desktop")]
+            access: Default::default(),
             kind: "index",
             unique_keys: Mutex::default(),
         })
@@ -166,7 +223,26 @@ impl Server {
         }
     }
 
-    fn route(&self, path: &str) -> String {
+    // Only desktop queries, mapping lookups and downloads may expand an
+    // index expression. No mutation or document read uses this validator.
+    pub(crate) fn read_target(&self, name: &str) -> Result<(), Value> {
+        #[cfg(feature = "desktop")]
+        if self.access.desktop
+            && !self.solr()
+            && self.access.can_expand()
+            && name.len() <= 255
+            && name.split(',').count() <= 16
+            && name.split(',').all(|item| {
+                let exact = item.strip_suffix('*').unwrap_or(item);
+                !exact.starts_with('-') && self.resource(exact).is_ok()
+            })
+        {
+            return Ok(());
+        }
+        self.resource(name)
+    }
+
+    pub(crate) fn route(&self, path: &str) -> String {
         format!("{}{path}", self.metadata.endpoint().trim_end_matches('/'))
     }
 
@@ -180,7 +256,16 @@ impl Server {
             .body(body.to_string())
     }
 
-    pub(crate) async fn send(&self, mut req: RequestBuilder, op: Op) -> Reply {
+    pub(crate) async fn send(&self, req: RequestBuilder, op: Op) -> Reply {
+        self.read_json(req, op, None).await
+    }
+
+    pub(crate) async fn read_json(
+        &self,
+        mut req: RequestBuilder,
+        op: Op,
+        capture: Option<&mut String>,
+    ) -> Reply {
         if let Some((user, pass)) = &self.auth {
             req = req.basic_auth(user, Some(pass));
         }
@@ -206,7 +291,14 @@ impl Server {
             }
             buf.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&buf).map_err(|_| error(Code::ParseError, op))
+        let invalid = || error(Code::ParseError, op);
+        let parsed = serde_json::from_slice(&buf).map_err(|_| invalid())?;
+        if let Some(capture) = capture {
+            // Reuse the bounded HTTP buffer, before projection changes opaque
+            // IDs, field names, order or decimal notation. Never retain headers.
+            *capture = String::from_utf8(buf).map_err(|_| invalid())?;
+        }
+        Ok(parsed)
     }
 
     pub(crate) async fn detect(&mut self) -> Result<String, Value> {
@@ -273,6 +365,40 @@ mod tests {
             assert!(!err.to_string().contains("sensitive-value"));
         }
         assert!(Server::new(r#"{"connectionId":"c","engineType":"solr","url":"http://localhost/solr","username":"u"}"#).is_err());
+    }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn explicit_cleartext_exception_is_anonymous_bound_to_exact_uri_and_never_sticks() {
+        let url = "http://fixture.invalid:9200/proxy";
+        let mut request =
+            serde_json::json!({"engineType":"elasticsearch","connectionId":"test","url":url});
+        assert!(requires_http_confirmation(url));
+        assert!(crate::valid_endpoint("elasticsearch", url));
+        assert!(!crate::valid_endpoint(
+            "elasticsearch",
+            "http://a:b@fixture.invalid"
+        ));
+        assert!(Server::new(&request.to_string()).is_err());
+        for other in [
+            "",
+            "http://fixture.invalid:9200/other",
+            "http://fixture.invalid:9201/proxy",
+        ] {
+            assert!(Server::with_confirmation(&request.to_string(), Some(other)).is_err());
+        }
+        assert!(Server::with_confirmation(&request.to_string(), Some(url)).is_ok());
+        assert!(Server::new(&request.to_string()).is_err());
+        request["username"] = "synthetic".into();
+        request["password"] = "synthetic".into();
+        assert!(Server::with_confirmation(&request.to_string(), Some(url)).is_err());
+        for safe in [
+            "http://127.0.0.1",
+            "http://localhost:9200",
+            "http://[::1]",
+            "https://fixture.invalid",
+        ] {
+            assert!(!requires_http_confirmation(safe));
+        }
     }
     #[test]
     fn unsafe_resources_are_not_routes() {

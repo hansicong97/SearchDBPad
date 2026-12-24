@@ -5,6 +5,12 @@ uses its library. The `transport-cli` binary is a local parity test driver
 and stays out of both desktop packages. The library reuses the [N1
 contracts](../README.md) and does not open any user profile or write files.
 
+The default features and CLI use the read-only contract below. Only the
+[GPUI candidate](../gpui-preview/README.md) and its [desktop services](../desktop/README.md)
+opt into the additional Rust API described under [Desktop](#desktop). The
+[Windows candidate checks](../../docs/releases/2026-12-24-gpui-rc2.md)
+exercise the default CLI and the desktop build independently.
+
 ## Session and request boundaries
 
 The host owns one `Session` per window. The preview has one main window.
@@ -60,6 +66,34 @@ Solr supports `q`, `fq`, `fl`, `df`, `sort`, `start` and `rows`. It rejects
 local params and field-list transformers. Page size is at most 10,000.
 Solr GET query parameters can appear in server access logs.
 
+## Desktop
+
+The optional `desktop` feature adds typed commands and capability checks.
+It does not add an arbitrary HTTP path or a network listener. Each open
+connection owns a session. It starts read-only. A write requires the current
+endpoint and a live authorization for a prepared action. Changing session
+or revoking access invalidates older grants. An account unable to enumerate
+the catalog can still try an exact known target and stays read-only.
+
+- Anonymous remote HTTP requires explicit confirmation per attempt. Remote
+  Basic requires HTTPS. Session-scoped roots supplement the trust list.
+  Changing the connection address drops the choice. Redirects stay disabled.
+- Read targets can include ES or OpenSearch aliases, specific prefix patterns
+  and lists. Writes require a concrete target. Solr retains its own
+  Collection/Core, schema, unique-key, filter and commit contracts.
+- `query_with_response` returns the V1 projection together with the original
+  validated successful response. The original text stays outside V1. No
+  headers or failure bodies are returned. The 8 MiB cap still applies.
+  The desktop filter also accepts supported aggregation, field, highlighting
+  and scoring options. The request is checked before dispatch. Unknown
+  top-level options can be rejected. Without an exact total the UI displays
+  a lower bound. Large response integers can be shown as text.
+- Management, document version checks, task cancellation, cursor cleanup,
+  bulk formats and version-specific routes are implemented under
+  [src/desktop](src/desktop.rs). The GUI cannot invent a new operation.
+  Test the default and enabled feature sets separately. See the
+  [candidate matrix](../../docs/COMPATIBILITY.md).
+
 ## Windows checks
 
 Use PowerShell 7 from the repository root. The local verification used
@@ -89,8 +123,6 @@ The integration tests need local TCP loopback even with offline Cargo.
 They bind ephemeral IPv4 ports and use the shared V1 samples, including a
 typed total for ES 6 and a concrete schema key for Solr.
 
-For Electron comparisons build the production renderer and append
-`-NativeTransport` to the [live scripts](../../tests/live/README.md).
 The driver receives one envelope per stdin line. For `connect`,
 `resources` and `schema`, place method inputs in the payload using
 `connectionId` and `resourceName`. The other two commands take the N1

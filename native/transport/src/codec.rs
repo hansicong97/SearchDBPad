@@ -175,8 +175,15 @@ impl<'de> Visitor<'de> for CheckedVisitor {
 }
 
 pub fn parse(input: &str) -> Result<Value, Value> {
+    parse_limit(input, MAX_INPUT)
+}
+#[cfg(feature = "desktop")]
+pub fn parse_document(input: &str) -> Result<Value, Value> {
+    parse_limit(input, 2 * 1024 * 1024)
+}
+fn parse_limit(input: &str, limit: usize) -> Result<Value, Value> {
     let invalid = || error(ErrorCode::InvalidRequest, Operation::Decode);
-    if input.len() > MAX_INPUT {
+    if input.len() > limit {
         return Err(error(ErrorCode::PayloadTooLarge, Operation::Decode));
     }
     validate_tokens(input).ok_or_else(invalid)?;

@@ -1,15 +1,5 @@
 // Compile-time bridge only. Runtime decoding remains a native responsibility.
-import type {
-  RequestCancelRequest,
-  SearchEngineCapabilitiesResult,
-  SearchQueryRequest
-} from '../../../src/shared/ipc'
-import type {
-  SearchConnection,
-  SearchDocumentHit,
-  SearchQueryResult
-} from '../../../src/shared/searchEngine'
-import type { PublicSearchError } from '../../../src/main/search/errors'
+import type { RequestCancelRequest, SearchEngineCapabilitiesResult, SearchQueryRequest, SearchConnection, SearchDocumentHit, SearchQueryResult, PublicSearchError } from './types'
 
 type Envelope<K extends string, P> = { version: 1, kind: K, payload: P }
 
@@ -23,7 +13,7 @@ type Operation = 'connection' | 'capabilities' | 'resources.query'
   | 'requests.cancel' | 'job' | 'wire.decode'
 
 // Local recording policy and form snapshots are not part of an adapter call.
-type Query = Envelope<'query', Required<Omit<SearchQueryRequest, 'history'>>>
+type Query = Envelope<'query', Required<SearchQueryRequest>>
 type Cancel = Envelope<'cancel', RequestCancelRequest>
 type CapabilitiesRequest = Envelope<'capabilitiesRequest', { connectionId: string }>
 type Capabilities = Envelope<'capabilities', SearchEngineCapabilitiesResult>

@@ -1,46 +1,16 @@
 //! Loopback protocol fixtures. No saved profiles or existing engines.
 use searchdbpad_transport::Session;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
     time::timeout,
 };
 
 const QUERY: &str = include_str!("../../probes/es8-readonly/case.json");
-const WAIT: Duration = Duration::from_secs(5);
-
-async fn request(listener: &TcpListener, expected: &str) -> (TcpStream, Vec<u8>) {
-    let (socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
-    let mut socket = BufReader::new(socket);
-    let mut line = String::new();
-    socket.read_line(&mut line).await.unwrap();
-    assert_eq!(line, format!("{expected} HTTP/1.1\r\n"));
-    let mut length = 0usize;
-    loop {
-        line.clear();
-        assert!(socket.read_line(&mut line).await.unwrap() > 0);
-        if line == "\r\n" {
-            break;
-        }
-        if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
-            length = len.trim().parse().unwrap();
-        }
-    }
-    let mut body = vec![0; length];
-    socket.read_exact(&mut body).await.unwrap();
-    (socket.into_inner(), body)
-}
-
-async fn reply(socket: &mut TcpStream, status: u16, body: Value) {
-    let text = body.to_string();
-    let response = format!(
-        "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{text}",
-        text.len()
-    );
-    socket.write_all(response.as_bytes()).await.unwrap();
-}
+mod support;
+use support::{reply, request, WAIT};
 
 async fn connect(session: &Session, listener: &TcpListener, engine: &str, version: Value) -> Value {
     let solr = engine == "solr";

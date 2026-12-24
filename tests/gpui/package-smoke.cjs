@@ -5,24 +5,38 @@
 // Windows, PowerShell 7 and Node 22+. No ES installation or saved profile.
 // Every native message targets the newly spawned app, never the foreground app.
 const assert = require('node:assert/strict')
-const { spawn, execFile } = require('node:child_process')
+const { drive, checkRows } = require('./package-driver.cjs')
 const { createHash } = require('node:crypto')
 const { once } = require('node:events')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { setTimeout: sleep } = require('node:timers/promises')
-const { promisify } = require('node:util')
 
 assert.equal(process.platform, 'win32')
 const multi = process.argv.includes('--engines')
-const args = process.argv.slice(2).filter(a => a !== '--engines')
+const scale = process.argv.find(a=>a.startsWith('--layout='))
+const args = process.argv.slice(2).filter(a => a !== '--engines' && a !== scale)
+let layout
+if (scale) {
+  const match = /^--layout=(96|144)x(1366|1920)$/.exec(scale)
+  assert.ok(match && args.length===1)
+  layout = { dpi:Number(match[1]), width:Number(match[2]), height:match[2]==='1366'?768:1080 }
+}
 assert.ok(args.length <= 1)
-const executable = fs.realpathSync(args[0] || path.join(__dirname, '../../release/gpui-cancel/searchdbpad-gpui.exe'))
+const executable = fs.realpathSync(args[0] || path.join(__dirname, '../../release/gpui-rc2/searchdbpad-gpui.exe'))
 assert.equal(path.basename(executable).toLowerCase(), 'searchdbpad-gpui.exe')
 const binary = fs.readFileSync(executable)
 assert.equal(binary.includes('SDBP_GP_DIR'), false, 'Use the normal release without the probe feature')
-const root = path.resolve(__dirname, '../../.orca/gpui')
+assert.equal(binary.includes('SDBP_GP_TEST_AUTH'), false)
+const release = path.relative(path.resolve(__dirname, '../../release'), executable)
+const historical = /^gpui-(?:startup|cancel)[\\/]/i.test(release)
+const layoutRoot = path.resolve(__dirname,'../../.orca/gpui-rc2/layout/searchdbpad-gpui.exe')
+assert.equal(binary.includes('SDBP_TEST_LAYOUT_DPI'),Boolean(layout))
+if(layout) assert.equal(executable,layoutRoot)
+const replacement = Boolean(layout) || /^gpui-rc2[\\/]/i.test(release)
+const checkConnections = replacement || /^gpui-connections[\\/]/i.test(release)
+const checkTabs = checkConnections || /^gpui-tabs[\\/]/i.test(release)
+const root = path.resolve(__dirname, '../../.orca', replacement ? 'gpui-rc2' : historical ? 'gpui' : checkConnections ? 'gpui-connections' : 'gpui-tabs')
 fs.mkdirSync(root, { recursive: true })
 const dir = fs.mkdtempSync(path.join(root, 'package-'))
 const sha256 = createHash('sha256').update(binary).digest('hex')
@@ -73,7 +87,7 @@ async function exercise(engine) {
   const report = {
     fixture: 'Simulated ' + engine + ' ' + versions[engine] + ' on loopback, no live server',
     engine, version: versions[engine], resourceKind: solr ? 'collection' : 'index',
-    executable: path.basename(executable), sha256, node: process.version, native: [], requests: []
+    executable: path.basename(executable), sha256, layout, node: process.version, native: [], requests: []
   }
   let failure
   const server = http.createServer(async (req, res) => {
@@ -112,7 +126,10 @@ async function exercise(engine) {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const endpoint = 'http://127.0.0.1:' + server.address().port + (solr ? '/solr' : '')
-    await drive(engine, endpoint, report, () => failure)
+    const screen = await drive({ executable, dir, engine, endpoint, report, error: () => failure, checkTabs, checkConnections, layout })
+    const rows = orders.map((o,i) => ({ id: solr ? skus[i] : o._id, status: o._source.status }))
+    checkRows(screen, rows, { checkTabs, checkConnections, checkKeys:solr })
+    report.returnedIds = rows.map(row => row.id)
     if (failure) throw failure
     assert.equal(report.requests.length, routes.length)
     return report
@@ -122,65 +139,11 @@ async function exercise(engine) {
   }
 }
 
-async function drive(engine, endpoint, report, error) {
-  const env = { ...process.env }
-  for (const key of Object.keys(env)) {
-    if (/^SDBP_/i.test(key)) delete env[key]
-  }
-  const child = spawn(executable, [], { cwd: path.dirname(executable), env, stdio: 'ignore' })
-  await once(child, 'spawn')
-  const exited = once(child, 'exit')
-  async function step(name, expectedRequests) {
-    assert.equal(child.exitCode, null, 'App exited before ' + name)
-    const { stdout } = await promisify(execFile)('pwsh.exe', [
-      '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'package-window.ps1'),
-      '-AppPid', String(child.pid), '-Executable', executable, '-Step', name, '-OutputDir', dir,
-      '-Endpoint', endpoint, '-Engine', engine
-    ], { windowsHide: true, timeout: 30000 })
-    if (name === 'Close') return
-    const details = JSON.parse(stdout)
-    report.native.push(details)
-    const deadline = performance.now() + 9000
-    while (!error() && report.requests.length < expectedRequests && performance.now() < deadline) {
-      await sleep(40)
-    }
-    if (error()) throw error()
-    assert.equal(report.requests.length, expectedRequests, 'Wrong HTTP request count after ' + name)
-    console.log(engine, name, report.requests.at(-1))
-    return details
-  }
-  try {
-    await step('Connect', 2)
-    await step('Select', 3)
-    await step('Run', 4)
-    const screen = await step('Results', 4)
-    assert.deepEqual(screen.markers, orders.map(o => o._source.status), 'Unexpected status dot sequence')
-    if (engine === 'solr') {
-      // The fixture supplies no "id". A missing uniqueKey projection renders
-      // four identical placeholders instead of differently sized SKUs.
-      const [a, b, c, d] = screen.keyExtents
-      assert.ok(c > a && a > b && b > d && d > 10, 'Unexpected Solr primary key column')
-      report.returnedIds = skus
-    } else {
-      report.returnedIds = orders.map(o => o._id)
-    }
-  } finally {
-    try {
-      await step('Close')
-      const code = await Promise.race([exited.then(([code]) => code), sleep(7000, 'timeout', { ref: false })])
-      assert.equal(code, 0, 'Expected normal exit on WM_CLOSE')
-      report.exitCode = code
-    } finally {
-      if (child.exitCode === null) child.kill()
-    }
-  }
-}
-
 async function main() {
   console.log('Package smoke directory', dir)
   const result = multi ? [await exercise('opensearch'), await exercise('solr')] : await exercise('elasticsearch')
   const file = multi ? 'package-engines.json' : 'package-smoke.json'
   fs.writeFileSync(path.join(dir, file), JSON.stringify(result, null, 2) + '\n')
-  console.log('PASS uninstrumented release, simulated responses, rendered row markers and normal exit', file)
+  console.log('PASS',layout?'simulated layout':'uninstrumented release', 'simulated responses, rendered row markers and normal exit', file)
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

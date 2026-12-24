@@ -4,6 +4,8 @@
 mod catalog;
 mod codec;
 mod connection;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 mod query;
 
 use codec::{decode, envelope, error, public, to_json};
@@ -17,8 +19,33 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 pub type Reply = Result<Value, Value>;
+
+/// Successful desktop query only. The original JSON stays off the V1 wire.
+/// Never include this data in an error, trace, draft or diagnostic snapshot.
+#[cfg(feature = "desktop")]
+pub struct SearchResponse {
+    pub envelope: Value,
+    pub original: String,
+}
 #[doc(hidden)]
 pub use codec::parse as parse_input;
+
+#[cfg(feature = "desktop")]
+pub use connection::{requires_http_confirmation, SessionRoot};
+
+/// Validate the shape of stored metadata. This never grants network access.
+/// This operation sends no request and never accepts a password.
+#[cfg(feature = "desktop")]
+pub fn valid_endpoint(engine: &str, url: &str) -> bool {
+    let mut record = searchdbpad_core::PersistedConnectionMetadata::new(
+        "local",
+        "Metadata",
+        url,
+        searchdbpad_core::AuthType::None,
+    );
+    record.engine_type = Some(engine.into());
+    record.normalize().is_ok() && reqwest::Url::parse(url).is_ok()
+}
 
 #[derive(Default)]
 pub struct Session(Mutex<State>);
@@ -65,15 +92,45 @@ impl Session {
     /// Probing a new endpoint invalidates the previous session immediately.
     /// Supply a fresh connectionId for each attempt.
     pub async fn connect(&self, input: &str) -> Reply {
+        self.connect_inner(false, Server::new(input)).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn connect_desktop(&self, input: &str) -> Reply {
+        self.connect_inner(true, Server::new(input)).await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn connect_confirmed_http(&self, input: &str, endpoint: &str) -> Reply {
+        self.connect_inner(true, Server::with_confirmation(input, Some(endpoint)))
+            .await
+    }
+    #[cfg(feature = "desktop")]
+    pub async fn connect_with_root(&self, input: &str, root: connection::SessionRoot) -> Reply {
+        self.connect_inner(true, Server::with_root(input, root))
+            .await
+    }
+
+    async fn connect_inner(&self, desktop: bool, prepared: Result<Server, Value>) -> Reply {
         let generation = {
             let mut state = self.0.lock().unwrap();
             state.generation += 1;
             state.request.take();
+            #[cfg(feature = "desktop")]
+            if let Some(server) = &state.server {
+                server.access.revoke();
+            }
             state.server = None;
             state.generation
         };
-        let mut server = Server::new(input)?;
+        let mut server = prepared?;
         let version = server.detect().await?;
+        #[cfg(feature = "desktop")]
+        if desktop {
+            server.enable_desktop(&version);
+        }
+        #[cfg(not(feature = "desktop"))]
+        let _ = desktop;
         let mut message =
             to_json(wire::capabilities(&server.metadata, &server.manifest).map_err(public)?);
         message["kind"] = "connected".into();
@@ -113,7 +170,7 @@ impl Session {
 
     pub async fn schema(&self, connection_id: &str, resource: &str) -> Reply {
         let server = self.0.lock().unwrap().server(connection_id)?;
-        server.resource(resource)?;
+        server.read_target(resource)?;
         let fields = server.schema(resource).await?;
         self.current(&server, fields)
     }
@@ -121,6 +178,19 @@ impl Session {
     /// One active query per window. A cancellation removes the request before
     /// waking the receiver. Success cannot race a positive cancel acknowledgement.
     pub async fn query(&self, message: &str) -> Reply {
+        self.run_query(message, None).await
+    }
+
+    /// One request, with the bounded engine response retained for the active
+    /// result view. Drop both values on cancellation or stale generation.
+    #[cfg(feature = "desktop")]
+    pub async fn query_with_response(&self, message: &str) -> Result<SearchResponse, Value> {
+        let mut original = String::new();
+        let envelope = self.run_query(message, Some(&mut original)).await?;
+        Ok(SearchResponse { envelope, original })
+    }
+
+    async fn run_query(&self, message: &str, capture: Option<&mut String>) -> Reply {
         let ClientRequest::Query(request) = decode(message)? else {
             return Err(error(Code::InvalidRequest, Op::Query));
         };
@@ -149,7 +219,7 @@ impl Session {
         let result = tokio::select! {
             biased;
             _=rx=>Err(cancelled()),
-            result=server.query(&request)=>result,
+            result=server.query(&request, capture)=>result,
         };
         if guard.finish() {
             result

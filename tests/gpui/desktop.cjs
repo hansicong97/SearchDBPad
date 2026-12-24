@@ -9,7 +9,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { promisify } = require('node:util')
 
-module.exports = async ({ pid, send, wait, dir, sleep, searches, hold, deny, simulateLarge, orderBody }) => {
+module.exports = async ({ pid, send, wait, dir, sleep, searches, hold, holdMapping, deny, simulateLarge, orderBody, secondary }) => {
   const report = {
     checks: [], attention: [], captures: [],
     keyboard: 'GPUI synthetic key dispatch',
@@ -372,5 +372,11 @@ module.exports = async ({ pid, send, wait, dir, sleep, searches, hold, deny, sim
     })
   }
   await snap('gp-split')
+  if ((await ui()).tabs) {
+    await require('./tabs.cjs')({ ui, send, wait, snap, native, sleep, hold, holdMapping, searches, passed, orderBody, report })
+  }
+  if ((await ui()).connections) {
+    await require('./connections.cjs')({ ui, send, wait, snap, native, sleep, hold, searches, passed, orderBody, report, secondary })
+  }
   return report
 }

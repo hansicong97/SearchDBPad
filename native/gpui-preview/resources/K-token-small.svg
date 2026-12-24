@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16">
+  <title>SearchDBPad · 词团</title>
+  <defs>
+    <linearGradient id="ink" x1="0%" y1="0%" x2="45%" y2="100%"><stop offset="0%" stop-color="#736ffe"/><stop offset="100%" stop-color="#434897"/></linearGradient>
+    <linearGradient id="blue" x1="0%" y1="0%" x2="45%" y2="100%"><stop offset="0%" stop-color="#52acff"/><stop offset="100%" stop-color="#2f59ef"/></linearGradient>
+    <linearGradient id="yellow" x1="0%" y1="0%" x2="45%" y2="100%"><stop offset="0%" stop-color="#ffdd4e"/><stop offset="100%" stop-color="#ff9e1f"/></linearGradient>
+  </defs>
+  <path d="m10.4 10.4 3.3 3.3" stroke="url(#ink)" stroke-width="3.1" stroke-linecap="round"/>
+  <g transform="rotate(-8 7 7)">
+    <path d="M1.95 4Q2.85 2 5.3 1.25V2.5Q5.3 4 3.9 4Z" fill="#ff4c62"/>
+    <path d="M6 1Q11 .45 12.2 4H6Z" fill="url(#blue)"/>
+    <path d="M1.5 4.6H7.75A2.4 2.4 0 0 1 7.75 9.4H1.5Q.5 7 1.5 4.6Z" fill="url(#yellow)"/>
+    <path d="M9.8 4.6h2.7Q13.6 7 12.5 9.4H9.8Q11.8 7 9.8 4.6Z" fill="#fa3a5a"/>
+    <path d="M1.9 10h3.6Q7.2 10 7 13 3.7 13 1.9 10" fill="#7242f5"/>
+    <path d="M7.7 13Q7.5 10 9 10h3.1Q10.7 12.5 7.7 13" fill="url(#blue)"/>
+  </g>
+  <path d="M3.5 6.6v.65M6.5 6.25v.7M4.2 8q1 .95 2.1-.2" fill="none" stroke="#231b4d" stroke-width="1" stroke-linecap="round"/>
+</svg>
