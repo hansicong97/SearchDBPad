@@ -71,6 +71,14 @@ pub struct Preview {
     pub counts: Counts,
     pub items: Vec<String>,
 }
+impl Preview {
+    pub fn changes_appearance(&self) -> bool {
+        self.next.display != self.original.display
+            || self.next.theme != self.original.theme
+            || self.next.geometry != self.original.geometry
+    }
+}
+
 pub struct Undo {
     original: Arc<Library>,
     applied: Arc<Library>,

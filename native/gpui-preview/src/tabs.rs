@@ -23,6 +23,8 @@ pub(super) struct QueryTab {
     pub state: Status,
     pub elapsed: u128,
     pub grid: grid::Grid,
+    pub grid_focus: FocusHandle,
+    pub cells: view::CellDock,
     focus: TabFocus,
     pub drawer: bool,
 }
@@ -92,12 +94,15 @@ impl QueryTab {
             state: Status::Idle,
             elapsed: 0,
             grid: grid::Grid::default(),
+            grid_focus: cx.focus_handle(),
+            cells: Default::default(),
             focus: TabFocus::Editor,
             drawer: false,
         }
     }
     pub fn reset(&mut self) {
         self.grid.clear_result();
+        self.cells.clear_selection();
         self.state = Status::Idle;
         self.elapsed = 0;
         self.sample_time = None;
@@ -133,7 +138,9 @@ impl QueryTab {
         self.alternate = Some(std::mem::replace(&mut self.editor, next));
     }
     fn modified(&self, solr: bool, cx: &App) -> bool {
-        self.content_changed(solr, cx)
+        self.cells.has_changes()
+            || self.browse.as_ref().is_some_and(|b| b.dirty(self, cx))
+            || self.content_changed(solr, cx)
             || self.alternate_changed(solr, cx)
             || self.pending_condition(cx).is_some()
     }
@@ -213,8 +220,12 @@ impl Workbench {
             self.tab().filter.update(cx, |e, cx| e.focus(w, cx));
             return;
         }
-        if !form && self.tab().browse.is_some() && !space.hide_left {
-            space.search.update(cx, |e, cx| e.focus(w, cx));
+        if !form && self.tab().browse.is_some() {
+            if space.hide_left || self.tab().grid.selection.is_some() {
+                self.tab().grid_focus.focus(w, cx);
+            } else {
+                space.search.update(cx, |e, cx| e.focus(w, cx));
+            }
             return;
         }
         match self.tab().focus {
@@ -273,6 +284,26 @@ impl Workbench {
             self.select(self.tab().target.clone(), w, cx);
         }
     }
+    pub(super) fn ask_close(&mut self, what: Close, w: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        self.before_close = w.focused(cx);
+        self.confirm = Some(what);
+        self.keep_focus.focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn keep_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.confirm = None;
+        if let Some(previous) = self.before_close.take() {
+            previous.focus(w, cx);
+        } else if !self.home && self.tab().grid.table_available() {
+            self.tab().grid_focus.focus(w, cx);
+        } else {
+            self.restore_focus(w, cx);
+        }
+        cx.notify();
+    }
     pub(super) fn request_close(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.composing(w, cx)
             || self.active().closing.is_some()
@@ -284,8 +315,7 @@ impl Workbench {
             return;
         };
         if tab.pending.is_some() || tab.modified(self.active().engine == 2, cx) {
-            self.confirm = Some(Close::Tab(id));
-            cx.notify();
+            self.ask_close(Close::Tab(id), w, cx);
         } else {
             self.remove_tab(self.selected, id, w, cx);
         }

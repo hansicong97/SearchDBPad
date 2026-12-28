@@ -137,6 +137,12 @@ impl Grid {
             }
         }
         self.apply_columns();
+        if let Some(selection) = &mut self.selection
+            && selection.key != "_id"
+            && !self.columns.contains(&selection.key)
+        {
+            selection.key = "_id".into();
+        }
         self.viewport.x.set_offset(gpui::Point::default());
     }
 }

@@ -1,5 +1,4 @@
 use super::*;
-use searchdbpad_desktop::{Result, query};
 
 macro_rules! asset {
     ($name:literal,$size:expr) => {{
@@ -31,84 +30,6 @@ pub(super) fn engine(id: usize) -> Img {
     }
 }
 
-pub(crate) struct Browse {
-    visible: bool,
-    page: u64,
-    more: Vec<(Entity<InputState>, Entity<InputState>)>,
-    field: Entity<InputState>,
-    value: Entity<InputState>,
-    sort: Entity<InputState>,
-    op: usize,
-    desc: bool,
-}
-impl Browse {
-    fn new(page: u64, w: &mut Window, cx: &mut App) -> Self {
-        Self {
-            page,
-            visible: false,
-            more: Vec::new(),
-            field: input("", "字段", w, cx),
-            value: input("", "值", w, cx),
-            sort: input("", "排序字段", w, cx),
-            op: 0,
-            desc: true,
-        }
-    }
-    pub(super) fn composing(&self, cx: &App) -> bool {
-        self.more
-            .iter()
-            .any(|(f, v)| f.read(cx).is_composing() || v.read(cx).is_composing())
-            || [&self.field, &self.value, &self.sort]
-                .iter()
-                .any(|x| x.read(cx).is_composing())
-    }
-}
-
-fn combine(body: String, extra: Vec<(String, String)>) -> Result<String> {
-    if extra.is_empty() {
-        return Ok(body);
-    }
-    let mut doc = query::body(&body)?;
-    let mut clauses = vec![doc["query"].take()];
-    for (field, value) in extra {
-        let term = query::simple(&field, "term", &value)?;
-        clauses.push(query::body(&term)?["query"].take());
-    }
-    doc["query"] = json!({"bool":{"must":clauses}});
-    Ok(serde_json::to_string_pretty(&doc).expect("JSON value"))
-}
-fn build(
-    solr: bool,
-    field: &str,
-    op: usize,
-    value: &str,
-    sort: &str,
-    desc: bool,
-) -> Result<String> {
-    let body = if solr {
-        query::solr(
-            if field.is_empty() { "*:*" } else { field },
-            value,
-            "",
-            "0",
-            "50",
-        )?
-    } else if field.is_empty() && value.is_empty() {
-        query::page(DSL, false, 0, Some(50))?
-    } else {
-        query::page(
-            &query::simple(field, query::OPERATORS[op], value)?,
-            false,
-            0,
-            Some(50),
-        )?
-    };
-    if sort.is_empty() {
-        Ok(body)
-    } else {
-        query::sort_by(&body, solr, sort, desc)
-    }
-}
 fn caption(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .text_size(px(12.))
@@ -116,23 +37,55 @@ fn caption(text: impl Into<SharedString>, p: Palette) -> Div {
         .line_height(px(18.))
         .child(text.into())
 }
+
+// Only use the validated endpoint of the live session. Avoid displaying a
+// proxy path, account, query or fragment alongside the connection alias.
+fn toolbar_host(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return String::new();
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || host.contains('@') {
+        return String::new();
+    }
+    let default = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        return String::new();
+    };
+    if host.contains(':') && !host.ends_with(']') {
+        host.to_owned()
+    } else {
+        format!("{host}:{default}")
+    }
+}
 impl Workbench {
     pub(crate) fn go_home(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.composing(w, cx) || self.confirm.is_some() || self.active().handshake.is_some() {
             return;
         }
         if self.active().form && !self.home {
+            self.shelf.reconnect = None;
             if self.active().endpoint_at_connect.is_some() {
                 self.discard_form(w, cx);
+            } else {
+                self.leave_offline_form(w, cx);
+            }
+            if !self.home {
                 self.restore_focus(w, cx);
                 cx.notify();
                 return;
             }
-            self.active_mut().clear_password(w, cx);
         }
         self.home = true;
         self.home_open = true;
-        self.active().search.update(cx, |s, cx| s.focus(w, cx));
+        if self.active().hide_left {
+            self.sidebar_focus.focus(w, cx);
+        } else {
+            self.active().search.update(cx, |s, cx| s.focus(w, cx));
+        }
         cx.notify()
     }
     pub(crate) fn close_home(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -162,17 +115,22 @@ impl Workbench {
             )
     }
     pub(crate) fn new_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) || self.confirm.is_some() {
+        if self.composing(w, cx) || self.confirm.is_some() || self.protect_import(cx) {
             return;
         }
-        if self.active().unused_form(cx)
+        let origin = self.form_origin();
+        if self.spaces.len() == 1
+            && self.active().unused_form(cx)
             && self.active().profile.is_none()
             && self.active().connection.is_null()
+            && self.active().endpoint_at_connect.is_none()
             && self.active().authority.is_none()
             && self.active().user.read(cx).value().is_empty()
             && self.active().password.read(cx).value().is_empty()
             && self.active().alias.read(cx).value().is_empty()
-            && self.active().url.read(cx).value() == ENDPOINT
+            && self.active().url.read(cx).value().is_empty()
+            && self.active().port.read(cx).value().is_empty()
+            && self.active().path.read(cx).value().is_empty()
             && !self.active().basic
             && self.active().handshake.is_none()
         {
@@ -182,38 +140,15 @@ impl Workbench {
         } else {
             self.add_connection(w, cx)
         }
+        self.track_form(origin, true);
     }
 
-    fn store_new(&mut self, connect: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_connect(w, cx) || self.active().engine_bound() {
-            return;
-        }
-        let name = self.active().endpoint(cx).name;
-        match self.save_profile(&name, self.active().form_folder.clone(), false, false, cx) {
-            Ok(None) => {
-                self.active_mut().error.clear();
-                self.shelf.note = "已保存连接，密码未保存".into();
-                if connect {
-                    self.connect(w, cx)
-                } else {
-                    self.go_home(w, cx)
-                }
-            }
-            Ok(Some(_)) => self.shelf.note = "已另存，请从连接库打开".into(),
-            Err(err) => self.active_mut().error = err.message().to_owned(),
-        }
-        cx.notify()
-    }
     pub(super) fn connection_fields(&self, p: Palette, cx: &Context<Self>) -> Div {
         let ws = self.active();
         let bound = ws.engine_bound();
         let db = self.shelf.store.read();
-        let folder = ws
-            .profile
-            .as_ref()
-            .and_then(|id| db.profile(id).ok())
-            .and_then(|a| a.address.folder.as_deref())
-            .or(ws.form_folder.as_deref());
+        let folder = ws.form_folder.as_deref();
+        let picker = Trigger::default();
         let label = folder
             .and_then(|id| db.folder(id).ok())
             .map_or("未分组", |f| f.name.as_str());
@@ -262,6 +197,8 @@ impl Workbench {
                             .child(bold("所属分组"))
                             .child(
                                 p.button("form-group")
+                                    .relative()
+                                    .child(picker.track())
                                     .h(px(32.))
                                     .border_1()
                                     .border_color(p.border)
@@ -271,116 +208,56 @@ impl Workbench {
                                         if !s.can_connect(w, cx) {
                                             return;
                                         }
-                                        if bound || s.shelf.store.read().folders.is_empty() {
-                                            s.open_panel(Page::Library, w, cx);
-                                            return;
-                                        }
-                                        let folders = &s.shelf.store.read().folders;
-                                        let i = folders
-                                            .iter()
-                                            .position(|f| {
-                                                Some(&f.id) == s.active().form_folder.as_ref()
+                                        let db = s.shelf.store.read();
+                                        let mut choices = vec![
+                                            Choice::new("未分组", |s, _, _| {
+                                                s.active_mut().form_folder = None
                                             })
-                                            .map_or(0, |i| i + 1);
-                                        s.active_mut().form_folder =
-                                            folders.get(i).map(|f| f.id.clone());
-                                        cx.notify()
+                                            .checked(s.active().form_folder.is_none()),
+                                        ];
+                                        for folder in &db.folders {
+                                            let id = folder.id.clone();
+                                            let checked =
+                                                Some(&id) == s.active().form_folder.as_ref();
+                                            choices.push(
+                                                Choice::new(
+                                                    db.breadcrumb(Some(&id)),
+                                                    move |s, _, _| {
+                                                        s.active_mut().form_folder = Some(id)
+                                                    },
+                                                )
+                                                .checked(checked),
+                                            );
+                                        }
+                                        choices.push(Choice::divider());
+                                        choices.push(Choice::new("管理分组…", |s, w, cx| {
+                                            s.open_panel(Page::Library, w, cx)
+                                        }));
+                                        s.choices(picker.bounds(), 186., choices, cx)
                                     })),
                             ),
                     ),
             )
     }
-    pub(super) fn connection_actions(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let new = !self.active().engine_bound();
-        let busy = self.active().handshake.is_some();
-        row()
-            .gap(px(8.))
-            .pt(px(15.))
-            .border_t_1()
-            .border_color(p.border)
-            .child(
-                p.button("test-connection")
-                    .border_1()
-                    .border_color(p.border)
-                    .child("测试连接")
-                    .on_click(cx.listener(|s, _, w, cx| s.try_connection(w, cx))),
-            )
-            .child(
-                p.button("save-open")
-                    .child("连接库")
-                    .on_click(cx.listener(|s, _, w, cx| s.open_panel(Page::Library, w, cx))),
-            )
-            .child(spacer())
-            .when(!busy, |b| {
-                b.child(
-                    p.button("dismiss-form")
-                        .child("取消")
-                        .on_click(cx.listener(|s, _, w, cx| s.go_home(w, cx))),
-                )
-            })
-            .when(new && !busy, |b| {
-                b.child(
-                    p.button("save-only")
-                        .border_1()
-                        .border_color(p.border)
-                        .child("仅保存")
-                        .on_click(cx.listener(|s, _, w, cx| s.store_new(false, w, cx))),
-                )
-                .child(
-                    p.button("temporary")
-                        .child("临时连接")
-                        .on_click(cx.listener(|s, _, w, cx| s.connect(w, cx))),
-                )
-            })
-            .child(
-                p.button("connect")
-                    .bg(rgb(0x285dda))
-                    .text_color(rgb(0xffffff))
-                    .child(if busy {
-                        "停止"
-                    } else if new {
-                        "保存并连接"
-                    } else {
-                        "连接"
-                    })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if busy {
-                            s.stop_handshake(cx)
-                        } else if new {
-                            s.store_new(true, w, cx)
-                        } else {
-                            s.connect(w, cx)
-                        }
-                    })),
-            )
-    }
     pub(super) fn tree_head(&self, p: Palette, cx: &Context<Self>) -> Div {
         column()
             .flex_none()
-            .p(px(10.))
-            .gap(px(10.))
+            .px(px(8.))
+            .pb(px(10.))
+            .gap(px(4.))
             .child(
                 row()
+                    .h(px(42.))
+                    .gap(px(6.))
+                    .child(self.sidebar_toggle(p, cx))
                     .child(bold("连接"))
                     .child(spacer())
                     .child(
                         p.button("new-connection")
                             .h(px(26.))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.raised)
-                            .shadow_sm()
                             .child(I::Plus)
                             .child("新建")
                             .on_click(cx.listener(|s, _, w, cx| s.new_form(w, cx))),
-                    )
-                    .child(
-                        p.button("hide-tree")
-                            .child(I::PanelLeft)
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.active_mut().hide_left = true;
-                                cx.notify()
-                            })),
                     ),
             )
             .child(
@@ -388,115 +265,6 @@ impl Workbench {
                     .prefix(I::Search)
                     .cleanable(true)
                     .aria_label("搜索连接或资源"),
-            )
-    }
-    fn open_saved(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) || self.confirm.is_some() {
-            return;
-        }
-        if let Err(err) = self.load_profile(id, w, cx) {
-            self.shelf.note = err.message().into()
-        } else {
-            self.home = false;
-        }
-        cx.notify()
-    }
-    pub(super) fn library_tree(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let lib = self.shelf.store.read();
-        let q = self.active().search.read(cx).value().trim().to_lowercase();
-        let mut list = div()
-            .id("profiles")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(8.));
-        for folder in lib.folders.iter().map(Some).chain([None]) {
-            let mut heading = false;
-            for (i, profile) in lib.profiles.iter().enumerate() {
-                let a = &profile.address;
-                if a.folder.as_deref() != folder.map(|f| f.id.as_str())
-                    || (!a.name.to_lowercase().contains(&q)
-                        && !lib
-                            .favorites(&profile.id)
-                            .any(|f| f.text.title.to_lowercase().contains(&q)))
-                {
-                    continue;
-                }
-                if !heading {
-                    list = list.child(
-                        row()
-                            .h(px(34.))
-                            .gap(px(7.))
-                            .mt(px(7.))
-                            .text_color(p.muted)
-                            .child(I::ChevronDown)
-                            .child(asset!("Folder", 16.))
-                            .child(folder.map_or("未分组", |f| &f.name).to_string()),
-                    );
-                    heading = true;
-                }
-                let current = self.owner(cx) == Some(profile.id.as_str())
-                    && self.active().live()
-                    && !self.active().form;
-                let id = profile.id.clone();
-                let live = self
-                    .spaces
-                    .iter()
-                    .any(|s| s.profile.as_ref() == Some(&id) && s.live());
-                list = list.child(
-                    row()
-                        .id(("profile", i))
-                        .tab_index(0)
-                        .focus_visible(move |b| b.bg(p.soft).text_color(p.accent))
-                        .cursor_pointer()
-                        .rounded(px(7.))
-                        .h(px(32.))
-                        .pl(px(16.))
-                        .pr(px(8.))
-                        .gap(px(7.))
-                        .hover(move |s| s.bg(p.soft))
-                        .child(if current && !self.active().collapsed {
-                            I::ChevronDown
-                        } else {
-                            I::ChevronRight
-                        })
-                        .child(engine(a.engine))
-                        .child(div().flex_1().truncate().child(a.name.clone()))
-                        .child(
-                            div()
-                                .text_color(if live { p.accent } else { p.muted })
-                                .child(if live { "●" } else { "○" }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if current {
-                                s.active_mut().collapsed = !s.active().collapsed;
-                                cx.notify()
-                            } else {
-                                s.open_saved(&id, w, cx)
-                            }
-                        })),
-                );
-                if current && !self.active().collapsed {
-                    let names = Matches::matching(&self.active().catalog, "", |_, _| true);
-                    let height = ((names.len + usize::from(self.active().expanded_name.is_some()))
-                        .max(1) as f32
-                        * 33.)
-                        .min(380.);
-                    list = list.child(self.resource_list(names, p, cx).flex_none().h(px(height)));
-                }
-            }
-        }
-        column()
-            .bg(p.sidebar)
-            .h_full()
-            .flex_none()
-            .child(self.tree_head(p, cx))
-            .child(list)
-            .child(
-                p.button("library")
-                    .child(I::HardDrive)
-                    .child("连接库")
-                    .on_click(cx.listener(|s, _, w, cx| s.open_panel(Page::Library, w, cx))),
             )
     }
     pub(super) fn dashboard(&self, p: Palette, width: f32, cx: &Context<Self>) -> Div {
@@ -600,9 +368,7 @@ impl Workbench {
         if lib.profiles.is_empty() {
             quick = quick.child(empty("还没有保存的连接")).child(
                 row().justify_center().pb(px(48.)).child(
-                    p.button("create-first")
-                        .bg(rgb(0x285dda))
-                        .text_color(rgb(0xffffff))
+                    p.primary_button("create-first")
                         .child("＋  新建连接")
                         .on_click(cx.listener(|s, _, w, cx| s.new_form(w, cx))),
                 ),
@@ -620,7 +386,15 @@ impl Workbench {
                 item(
                     a.name.clone(),
                     format!("{}   ·   {folder}", TITLES[a.engine]),
-                    "连接 →",
+                    if self
+                        .spaces
+                        .iter()
+                        .any(|ws| ws.profile.as_ref() == Some(&id) && ws.live())
+                    {
+                        "打开 →"
+                    } else {
+                        "连接 →"
+                    },
                     engine(a.engine),
                 )
                 .id(("quick", i))
@@ -641,7 +415,8 @@ impl Workbench {
             .take(3)
         {
             let id = f.owner.clone();
-            let t = f.text.clone();
+            let t = &f.text;
+            let favorite = f.id.clone();
             count += 1;
             let name = lib.profile(&id).map_or("共享", |p| p.address.name.as_str());
             saved = saved.child(
@@ -656,24 +431,7 @@ impl Workbench {
                 .focus_visible(move |b| b.bg(p.soft).text_color(p.accent))
                 .cursor_pointer()
                 .hover(move |b| b.bg(p.soft))
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    if !id.is_empty() {
-                        s.open_saved(&id, w, cx);
-                        if s.active().profile.as_ref() != Some(&id) {
-                            return;
-                        }
-                    }
-                    s.home = false;
-                    if s.active().live() {
-                        s.apply_text(t.clone(), w, cx)
-                    } else {
-                        s.add_tab(w, cx);
-                        s.tab_mut().load_text(t.clone(), w, cx);
-                        s.tab_mut().target = t.target.clone();
-                        s.shelf.note = "连接后请核对目标并手动运行".into();
-                        cx.notify()
-                    }
-                })),
+                .on_click(cx.listener(move |s, _, w, cx| s.open_favorite(&id, &favorite, w, cx))),
             );
         }
         if count == 0 {
@@ -777,259 +535,133 @@ impl Workbench {
             self.tab_mut().favorites = true;
             self.tab_mut().title = format!("收藏 · {name}");
         } else {
-            self.tab_mut().browse = Some(Browse::new(self.display.page, w, cx));
+            self.tab_mut().browse = Some(Browse::new(
+                self.display.page,
+                self.active().engine == 2,
+                w,
+                cx,
+            ));
             self.tab_mut().title = name;
-            self.apply_filters(w, cx)
+            self.open_browse(w, cx)
         }
         self.active().search.update(cx, |s, cx| s.focus(w, cx));
         cx.notify()
     }
-    pub(super) fn filter_field(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) {
-            return;
-        }
-        let solr = self.active().engine == 2;
-        if let Some(b) = self.tab_mut().browse.as_mut() {
-            b.visible = true;
-            b.field.update(cx, |f, cx| {
-                f.set_value(
-                    if solr {
-                        format!("{name}:*")
-                    } else {
-                        name.to_owned()
-                    },
-                    w,
-                    cx,
-                )
-            });
-            b.value.update(cx, |v, cx| v.focus(w, cx))
-        }
-        self.tab_mut().drawer = false;
-        cx.notify()
-    }
-    fn apply_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) || self.tab().pending.is_some() {
-            return;
-        }
-        let Some(b) = &self.tab().browse else { return };
-        match build(
-            self.active().engine == 2,
-            b.field.read(cx).value().trim(),
-            b.op,
-            &b.value.read(cx).value(),
-            b.sort.read(cx).value().trim(),
-            b.desc,
-        )
-        .and_then(|body| {
-            combine(
-                body,
-                b.more
-                    .iter()
-                    .map(|(f, v)| {
-                        (
-                            f.read(cx).value().to_string(),
-                            v.read(cx).value().to_string(),
-                        )
-                    })
-                    .collect(),
-            )
-        })
-        .and_then(|body| query::page(&body, self.active().engine == 2, 0, Some(b.page)))
-        {
-            Ok(body) => {
-                self.tab()
-                    .editor
-                    .update(cx, |e, cx| e.set_value(body, w, cx));
-                self.tab_mut().reset();
-                if self.running().is_none() {
-                    self.run(w, cx)
-                } else {
-                    cx.notify()
-                }
-            }
-            Err(_) => {
-                self.tab_mut().state = Status::Error("请检查字段、筛选值与排序字段".into());
-                cx.notify()
-            }
-        }
-    }
-    pub(super) fn filters(&self, p: Palette, cx: &Context<Self>) -> Option<Div> {
-        let b = self.tab().browse.as_ref().filter(|b| b.visible)?;
-        let solr = self.active().engine == 2;
-        let field = |v: &Entity<InputState>, label: &'static str| {
-            div()
-                .w(px(113.))
-                .min_w_0()
-                .child(Input::new(v).aria_label(label))
-        };
-        Some(
-            column()
-                .flex_none()
-                .bg(p.surface)
-                .p(px(7.))
-                .gap(px(5.))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .child(caption(if solr { "查询" } else { "筛选" }, p))
-                        .child(field(&b.field, "字段或 q"))
-                        .child(
-                            p.button("operator")
-                                .bg(p.raised)
-                                .child(if solr {
-                                    "fq"
-                                } else {
-                                    ["等于", "匹配", ">", "≥", "<", "≤", "存在"][b.op]
-                                })
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if !solr {
-                                        if let Some(b) = &mut s.tab_mut().browse {
-                                            b.op = (b.op + 1) % 7
-                                        }
-                                        cx.notify()
-                                    }
-                                })),
-                        )
-                        .child(field(&b.value, "筛选值或 fq"))
-                        .when(!solr && b.more.len() < 3, |bar| {
-                            bar.child(
-                                p.button("more-filters")
-                                    .text_color(p.accent)
-                                    .child("＋ 添加条件")
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        if s.composing(w, cx) {
-                                            return;
-                                        }
-                                        let field = input("", "字段", w, cx);
-                                        let value = input("", "值", w, cx);
-                                        if let Some(b) = s.tab_mut().browse.as_mut() {
-                                            b.more.push((field.clone(), value));
-                                            field.update(cx, |e, cx| e.focus(w, cx));
-                                            cx.notify()
-                                        }
-                                    })),
-                            )
-                        }),
-                )
-                .children(b.more.iter().enumerate().map(|(index, (key, value))| {
-                    row()
-                        .gap(px(6.))
-                        .child(caption("并且", p))
-                        .child(field(key, "附加字段"))
-                        .child(caption("等于", p).w(px(43.)))
-                        .child(field(value, "附加值"))
-                        .child(
-                            div()
-                                .id(("remove-condition", index))
-                                .cursor_pointer()
-                                .tab_index(0)
-                                .aria_label("移除条件")
-                                .child(I::Close)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if s.composing(w, cx) {
-                                        return;
-                                    }
-                                    if let Some(b) = s.tab_mut().browse.as_mut() {
-                                        if index < b.more.len() {
-                                            b.more.remove(index);
-                                            cx.notify()
-                                        }
-                                    }
-                                })),
-                        )
-                }))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .child(caption("排序", p))
-                        .child(field(&b.sort, "排序字段"))
-                        .child(
-                            p.button("direction")
-                                .bg(p.raised)
-                                .child(if b.desc { "降序" } else { "升序" })
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(b) = &mut s.tab_mut().browse {
-                                        b.desc = !b.desc
-                                    }
-                                    cx.notify()
-                                })),
-                        )
-                        .child(
-                            p.button("apply")
-                                .bg(rgb(0x285dda))
-                                .text_color(rgb(0xffffff))
-                                .child("✓ 应用")
-                                .on_click(cx.listener(|s, _, w, cx| s.apply_filters(w, cx))),
-                        )
-                        .child(p.button("reset").child("重置").on_click(cx.listener(
-                            |s, _, w, cx| {
-                                if s.composing(w, cx) || s.tab().pending.is_some() {
-                                    return;
-                                }
-                                let page = s.tab().browse.as_ref().unwrap().page;
-                                s.tab_mut().browse = Some(Browse::new(page, w, cx));
-                                s.apply_filters(w, cx)
-                            },
-                        ))),
-                ),
-        )
-    }
     pub(super) fn tools(&self, p: Palette, width: f32, cx: &Context<Self>) -> Div {
         let table = self.tab().browse.is_some();
+        let ws = self.active();
+        let compact = width < 640.;
         let busy = self.tab().pending.is_some();
+        let small = width < 740. || self.display.icons;
+        let cells = || {
+            let enabled = self.tab().grid.table_available();
+            let toggle = |cell: bool| {
+                let active = if cell {
+                    self.tab().cells.open
+                } else {
+                    self.tab().cells.details
+                };
+                let label = if cell {
+                    "单元格编辑器"
+                } else {
+                    "记录详情"
+                };
+                p.button(if cell {
+                    "cell-toggle"
+                } else {
+                    "details-toggle"
+                })
+                .aria_label(label)
+                .tooltip(full_name(label.into()))
+                .when(active && enabled, |b| {
+                    b.bg(p.soft)
+                        .text_color(p.accent)
+                        .border_1()
+                        .border_color(p.accent)
+                })
+                .when(!enabled, |b| b.opacity(0.46))
+                .child(if cell { I::PanelBottom } else { I::FileText })
+                .when(!small, |b| b.child(label))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if cell {
+                        s.show_cell(!active, w, cx)
+                    } else {
+                        s.show_details(!active, w, cx)
+                    }
+                }))
+            };
+            row().gap(px(3.)).child(toggle(true)).child(toggle(false))
+        };
         let bar = row()
             .h(px(42.))
             .px(px(8.))
             .border_b_1()
             .border_color(p.border)
             .bg(p.raised);
-        let bar =
-            if table {
-                bar.child(
-                    p.button("refresh")
-                        .child(if busy { "停止" } else { "↻  刷新" })
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if s.tab().pending.is_some() {
-                                s.stop(w, cx)
-                            } else {
-                                s.run(w, cx)
-                            }
-                        })),
-                )
-                .child(
-                    p.button("filter")
-                        .when(self.tab().browse.as_ref().unwrap().visible, |b| {
-                            b.bg(p.soft).text_color(p.accent)
-                        })
-                        .child("筛选 ⌄")
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if !s.composing(w, cx) {
-                                if let Some(b) = &mut s.tab_mut().browse {
-                                    b.visible = !b.visible
-                                }
-                                cx.notify()
-                            }
-                        })),
-                )
-            } else {
-                bar.child(self.run_button(p, cx))
-                    .child(
-                        p.button("format")
-                            .child("格式化")
-                            .on_click(cx.listener(|s, _, w, cx| s.edit_json(None, w, cx))),
-                    )
-                    .when(width > 600., |b| {
-                        b.child(p.button("builder").child("条件查询").on_click(
-                            cx.listener(|s, _, w, cx| s.open_panel(Page::Builder, w, cx)),
-                        ))
+        let bar = if table {
+            bar.child(
+                p.button("refresh")
+                    .child(if busy { I::Square } else { I::RefreshCw })
+                    .child(if busy { "停止" } else { "刷新" })
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.tab().pending.is_some() {
+                            s.stop(w, cx)
+                        } else {
+                            s.run(w, cx)
+                        }
+                    })),
+            )
+            .child(cells())
+            .child(
+                p.button("filter")
+                    .when(self.tab().browse.as_ref().unwrap().visible, |b| {
+                        b.bg(p.soft).text_color(p.accent)
                     })
-                    .child(
-                        p.button("records").child("☆ 收藏与历史").on_click(
-                            cx.listener(|s, _, w, cx| s.open_panel(Page::Records, w, cx)),
+                    .when(
+                        self.tab()
+                            .browse
+                            .as_ref()
+                            .is_some_and(|b| !b.visible && b.dirty(self.tab(), cx)),
+                        |b| b.text_color(p.accent).border_b_2().border_color(p.accent),
+                    )
+                    .child("筛选")
+                    .child(I::ChevronDown)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if !s.composing(w, cx) {
+                            if let Some(b) = &mut s.tab_mut().browse {
+                                b.visible = !b.visible
+                            }
+                            cx.notify()
+                        }
+                    })),
+            )
+        } else {
+            bar.child(self.run_button(p, cx))
+                .child(
+                    p.button("format")
+                        .child("格式化")
+                        .on_click(cx.listener(|s, _, w, cx| s.edit_json(None, w, cx))),
+                )
+                .when(width > 600., |b| {
+                    b.child(
+                        p.button("builder").child("条件查询").on_click(
+                            cx.listener(|s, _, w, cx| s.open_panel(Page::Builder, w, cx)),
                         ),
                     )
-            };
-        bar.child(
+                })
+                .child(
+                    p.button("records")
+                        .aria_label("收藏与历史")
+                        .tooltip(full_name("收藏与历史".into()))
+                        .child(I::Star)
+                        .when(!small, |b| b.child("收藏与历史"))
+                        .on_click(cx.listener(|s, _, w, cx| s.open_panel(Page::Records, w, cx))),
+                )
+        };
+        bar.when(!table && self.tab().state == Status::Success, |b| {
+            b.child(cells())
+        })
+        .child(
             p.button("choose-columns")
                 .child("▥  列")
                 .on_click(cx.listener(|s, _, w, cx| s.open_panel(Page::Columns, w, cx))),
@@ -1037,7 +669,11 @@ impl Workbench {
         .when(table, |b| {
             b.child(
                 p.button("dsl")
-                    .child(if self.active().engine == 2 {
+                    .child(if compact && ws.engine == 2 {
+                        "Solr ↗"
+                    } else if compact {
+                        "DSL ↗"
+                    } else if self.active().engine == 2 {
                         "Solr 参数 ↗"
                     } else {
                         "{}  DSL 查询 ↗"
@@ -1060,30 +696,73 @@ impl Workbench {
                     })),
             )
         })
-        .child(spacer())
-        .when(width > 680., |b| {
-            b.gap(px(6.)).child(engine(self.active().engine)).child(
-                div()
-                    .max_w(px(170.))
-                    .truncate()
-                    .child(self.active().alias.read(cx).value().to_string()),
+        .when(width > if table { 852. } else { 928. }, |b| b.gap(px(6.)))
+        .child(if let Some(endpoint) = &ws.endpoint_at_connect {
+            let host = toolbar_host(&endpoint.url);
+            let label = format!("{}    {host}", endpoint.name);
+            div()
+                .id("connected-server")
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .items_center()
+                .gap(px(6.))
+                .px(px(4.))
+                .tab_index(0)
+                .aria_label(label.clone())
+                .tooltip(full_name(label.clone()))
+                .focus_visible(move |b| b.bg(p.soft).text_color(p.accent))
+                .on_key_down(cx.listener(move |s, ev: &KeyDownEvent, w, cx| {
+                    if ev.keystroke.key == "enter" && !s.composing(w, cx) {
+                        s.shelf.note = label.clone();
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        cx.notify();
+                    }
+                }))
+                .when(!compact, |b| b.child(engine(ws.engine)))
+                .child(
+                    column()
+                        .max_w(px(196.))
+                        .min_w_0()
+                        .line_height(px(16.))
+                        .child(div().truncate().child(endpoint.name.clone()))
+                        .child(caption(host, p).truncate().text_ellipsis_middle()),
+                )
+                .into_any_element()
+        } else {
+            spacer().into_any_element()
+        })
+        .when(self.active().writes_enabled(), |b| {
+            b.child(
+                p.button("access")
+                    .bg(p.soft)
+                    .text_color(p.danger)
+                    .child("恢复只读")
+                    .on_click(cx.listener(|s, _, w, cx| s.access(w, cx))),
             )
         })
-        .child(
-            p.button("access")
-                .bg(p.soft)
-                .text_color(if self.active().writes_enabled() {
-                    p.danger
-                } else {
-                    p.accent
-                })
-                .child(if self.active().writes_enabled() {
-                    "允许写入"
-                } else {
-                    "只读"
-                })
-                .on_click(cx.listener(|s, _, w, cx| s.access(w, cx))),
-        )
+        .when(!self.active().writes_enabled(), |b| {
+            b.child(
+                div()
+                    .id("readonly")
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(5.))
+                    .bg(p.soft)
+                    .text_color(p.accent)
+                    .child("只读")
+                    .when_some(ws.endpoint_at_connect.as_ref(), |d, address| {
+                        d.tooltip(full_name(format!(
+                            "{}    {}  ·  只读浏览",
+                            address.name,
+                            toolbar_host(&address.url)
+                        )))
+                    }),
+            )
+        })
         .child(
             p.button("management")
                 .child("···")
@@ -1150,10 +829,12 @@ impl Workbench {
             .min_w_0()
             .bg(p.raised)
             .child(self.tab_bar(width, p, cx))
-            .child(row().h(px(42.)).px(px(20.)).child(format!(
-                "{}  /  {name}",
-                self.active().alias.read(cx).value().to_string()
-            )))
+            .child(
+                row()
+                    .h(px(42.))
+                    .px(px(20.))
+                    .child(format!("{}  /  {name}", self.active().endpoint(cx).name)),
+            )
             .child(
                 row()
                     .h(px(58.))
@@ -1192,32 +873,22 @@ impl Workbench {
             .child(list)
     }
 }
+
 #[cfg(test)]
 mod tests {
-    use super::{build, combine, query};
+    use super::toolbar_host;
+
     #[test]
-    fn browse_queries() {
-        let multiple = combine(
-            build(false, "status", 0, "failed", "amount", true).unwrap(),
-            vec![("city".into(), "上海".into())],
-        )
-        .unwrap();
+    fn toolbar_uses_real_ports_for_equal_aliases_and_omits_private_url_parts() {
+        assert_eq!(toolbar_host("http://localhost:9200"), "localhost:9200");
+        assert_eq!(toolbar_host("http://localhost:9300"), "localhost:9300");
+        assert_eq!(toolbar_host("http://localhost"), "localhost:80");
+        assert_eq!(toolbar_host("https://[::1]/solr"), "[::1]:443");
+        assert_eq!(toolbar_host("https://[::1]:8443/solr"), "[::1]:8443");
         assert_eq!(
-            query::body(&multiple).unwrap()["query"]["bool"]["must"][1]["term"]["city"],
-            "上海"
+            toolbar_host("https://es.test/private?item=1#frag"),
+            "es.test:443"
         );
-        for solr in [false, true] {
-            let raw = build(solr, "", 0, "", "", false).unwrap();
-            let q = query::body(&raw).unwrap();
-            assert_eq!(q[if solr { "rows" } else { "size" }], 50);
-        }
-        let q = query::body(&build(false, "status", 0, "failed", "amount", true).unwrap()).unwrap();
-        assert_eq!(q["sort"][0]["amount"], "desc");
-        assert_eq!(q["query"]["term"]["status"], "failed");
-        assert!(build(false, "", 0, "x", "", false).is_err());
-        let q =
-            query::body(&build(true, "*:*", 0, "status:failed", "amount", false).unwrap()).unwrap();
-        assert_eq!(q["sort"], "amount asc");
-        assert_eq!(q["fq"][0], "status:failed");
+        assert_eq!(toolbar_host("https://user:pass@es.test"), "");
     }
 }

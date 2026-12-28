@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定版本，当前为 **1.0.0**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
+SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定版本，当前为 **1.0.1**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
 
 目标引擎包括 Elasticsearch 6–9、OpenSearch 1/2、Solr 8/9。默认只读，支持匿名或 Basic。远程 Basic 使用 HTTPS。远程 HTTP 只允许匿名且须确认。Solr 地址需包含 /solr。见[兼容范围与历史证据](docs/COMPATIBILITY.md)。
 
@@ -18,6 +18,17 @@ SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 
 [正式版 1.0.0](docs/releases/v1.0.0.md) 重启后保留主题、工具栏图标模式、表格行高、字段类型显示和默认每页条数。「恢复默认」会保存全部五项默认值。每页条数仅用于新开的浏览标签。
 
 用户库位于 %LOCALAPPDATA%\SearchDBPad.Native。不会自动扫描旧配置。通过[导入预演](native/desktop/README.md)手动选择 JSON 副本，复用连接、分组、收藏、主题和支持的工作台记录。核对新增项后确认，凭据需重填。旧库保持独立。备份不含密码和结果，本地撤销无法撤销服务端写入。
+
+## 1.0.1 更新
+
+[下载 Windows x64 版](https://github.com/hansicong97/SearchDBPad/releases/tag/v1.0.1) · [发布说明](docs/releases/v1.0.1.md) · [稳定性计划](docs/plans/v1.0.1-stability.md) · [验证记录与范围](docs/plans/v1.0.1-verification.md)
+
+- 新建时可分填协议、主机和端口，或把完整地址粘贴到主机框。「保存并连接」旁的箭头展开「仅保存」。取消新建或仅保存后回到原标签。浏览前可在工具栏核对主机和端口。右键连接可设置、导入导出或关闭。
+- 打开资源后先看表格。同一连接有查询在运行时，新浏览页会等它结束，再按你设置的每页条数加载。高级查询仍需手动运行。
+- Elasticsearch 和 OpenSearch 可按名称或类型查找字段。手输值后直接按 Enter 会按原文提交，保留大小写。要用建议值，请点选或用方向键选中后按 Enter。要保留原条件，先点「添加条件」，再从右侧选字段。Solr 沿用 q 和 fq。
+- 单击表头，或用 Tab 聚焦表头后按 Enter 或空格，轮换升序、降序和取消排序。菜单键可打开排序选项。浏览页按已应用条件重新查询，独立查询页仅排序本页。浏览表格空闲时按 Esc，仍可用方向键移动、用 F2 编辑。
+- 单击数据格选中它，点行首小格或行尾空白选中整行。Ctrl+C 复制所选内容。「记录详情」和下方的「单元格编辑器」可以分别开关。选中单格后按 Enter 查看，F2 编辑可用字段，编辑时 Ctrl+S 保存到当前标签的内存草稿。关闭标签或重连时，取消丢弃可保留草稿。草稿不写回服务器。
+- 在空库中导入 .sdbpad 会预览外观变化，确认后可立即撤销。旧备份缺少的显示偏好沿用本机值，合并到非空库保留本机外观。
 
 ## 构建与验收
 

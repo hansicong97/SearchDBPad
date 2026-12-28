@@ -356,6 +356,12 @@ fn protected_backup_is_additive_credential_free_bounded_and_reversible() {
             },
         )
         .unwrap();
+    a.edit().display = DisplaySettings {
+        density: 2,
+        types: false,
+        page: 100,
+        icons: true,
+    };
     a.edit().geometry.left = 295;
     a.edit().theme = Theme::Dark;
     let sample = tab(r#"{"query":{"term":{"city":"北京"}}}"#);
@@ -416,10 +422,14 @@ fn protected_backup_is_additive_credential_free_bounded_and_reversible() {
     assert_eq!(b.read().favorites(&restored).count(), 1);
     assert_eq!(b.read().theme, Theme::Dark);
     assert_eq!(b.read().geometry.left, 295);
+    assert_eq!(b.read().display, a.read().display);
+    b.edit().display = DisplaySettings::default();
     b.edit().clear_history(&restored, None);
     let dup = b.preview_file(&full).unwrap();
     assert!(dup.items.is_empty());
     assert_eq!(dup.counts.duplicates, 5);
+    assert!(!dup.changes_appearance());
+    assert_eq!(b.read().display, DisplaySettings::default());
     assert!(b.read().history(&restored).next().is_none());
     let mut c = Store::volatile();
     let group = c.edit().save_folder(None, "北京", None).unwrap();
@@ -443,6 +453,75 @@ fn protected_backup_is_additive_credential_free_bounded_and_reversible() {
         }
         fs::remove_dir(root.join(name)).unwrap();
     }
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn display_only_recovery_is_reviewed_durable_and_atomic() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = std::env::temp_dir().join(format!("sdbp-preferences-{}", uuid::Uuid::new_v4()));
+    let backup = root.join("settings.sdbpad");
+    let source = Store::open(&root.join("source")).unwrap();
+    source
+        .snapshot()
+        .unwrap()
+        .backup_to(&backup, false)
+        .unwrap();
+    drop(source);
+    let local = DisplaySettings {
+        page: 20,
+        ..Default::default()
+    };
+    for name in ["restart", "undo", "blocked"] {
+        let folder = root.join(name);
+        let mut db = Store::open(&folder).unwrap();
+        db.edit().display = local;
+        db.flush().unwrap();
+        let stale = db.preview_file(&backup).unwrap();
+        db.edit().display = local;
+        assert!(matches!(db.copy_preview(stale), Err(Failure::Changed)));
+        let plan = db.preview_file(&backup).unwrap();
+        assert!(plan.changes_appearance());
+        assert_eq!(plan.items, ["默认每页条数  20 → 50"]);
+        assert_eq!(db.read().display, local);
+        let revision = db.revision();
+        if name == "blocked" {
+            let lock = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(folder.join("library.secure"))
+                .unwrap();
+            assert!(db.copy_preview(plan).is_err());
+            assert_eq!(db.revision(), revision);
+            drop(lock);
+        } else {
+            let undo = db.copy_preview(plan).unwrap();
+            assert!(db.can_undo(&undo));
+            assert_eq!(db.read().display, DisplaySettings::default());
+            assert!(db.preview_file(&backup).unwrap().items.is_empty());
+            if name == "undo" {
+                db.undo_copy(&undo).unwrap();
+            }
+        }
+        let expected = if name == "restart" {
+            DisplaySettings::default()
+        } else {
+            local
+        };
+        assert_eq!(db.read().display, expected);
+        drop(db);
+        let reopened = Store::open(&folder).unwrap();
+        assert_eq!(reopened.read().display, expected);
+        drop(reopened);
+        for file in ["library.secure", "library.lock"] {
+            fs::remove_file(folder.join(file)).unwrap();
+        }
+        fs::remove_dir(folder).unwrap();
+    }
+    fs::remove_file(root.join("source/library.lock")).unwrap();
+    fs::remove_dir(root.join("source")).unwrap();
+    fs::remove_file(backup).unwrap();
     fs::remove_dir(root).unwrap();
 }
 

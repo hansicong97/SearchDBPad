@@ -31,16 +31,7 @@ impl Matches {
 impl Workbench {
     pub(super) fn resource_list(&self, names: Matches, p: Palette, cx: &Context<Self>) -> Div {
         let owner = self.active().id;
-        let mut body = column().flex_1().px(px(8.));
-        if self.active().collapsed {
-            return body.hidden();
-        }
-        if names.len == 0 {
-            if !self.active().restricted() {
-                body = body.child(hint("没有匹配的资源", p));
-            }
-            return body;
-        }
+        let body = column().flex_1().px(px(8.));
         let expanded =
             self.active().expanded_name.as_ref().and_then(|n| {
                 (0..names.len).position(|i| self.active().catalog[names.index(i)] == *n)

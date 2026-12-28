@@ -1,4 +1,5 @@
-use super::{Active, Completion::*};
+use super::{Active, Completion::*, FirstPage, matches_response};
+use serde_json::json;
 use std::time::Instant;
 use tokio::runtime::Builder;
 
@@ -57,4 +58,66 @@ fn a_frame_cannot_discard_a_successful_query() {
     let mut slot = Some(active);
     assert!(Active::take_completed(&mut slot, 1, BeforeDraw).is_none());
     assert!(Active::take_completed(&mut slot, 1, Join).is_some());
+}
+
+#[test]
+fn only_the_completing_callback_releases_a_waiting_browse() {
+    let runtime = Builder::new_current_thread().build().unwrap();
+    for (stopped, completion) in [(false, Join), (true, Join), (true, BeforeDraw)] {
+        let task = runtime.spawn(async {});
+        let mut active = pending(1, task.abort_handle());
+        active.stopped = stopped;
+        let mut slot = Some(active);
+        let mut waiting = [Some(FirstPage::new("a".into(), "orders", 1, 50).unwrap())];
+        let running = slot.as_ref().map(|_| 7);
+        assert!(FirstPage::take_next(running, waiting.iter_mut().enumerate()).is_none());
+        runtime.block_on(task).unwrap();
+        assert!(Active::take_completed(&mut slot, 1, completion).is_some());
+        let (_, first) = FirstPage::take_next(None, waiting.iter_mut().enumerate()).unwrap();
+        assert!(first.matches(&json!({"connectionId":"a"}), "orders", 1, &first.body));
+        for late in [BeforeDraw, Join] {
+            assert!(Active::take_completed(&mut slot, 1, late).is_none());
+            assert!(FirstPage::take_next(None, waiting.iter_mut().enumerate()).is_none());
+        }
+    }
+}
+
+#[test]
+fn closing_queued_tabs_skips_them_and_other_connections_run_independently() {
+    let browse = |id: &str, name| Some(FirstPage::new(id.into(), name, 0, 50).unwrap());
+    let mut tabs = vec![
+        None,
+        browse("a", "skip"),
+        browse("a", "orders"),
+        browse("a", "items"),
+    ];
+    let mut other = [browse("b", "orders")];
+    assert!(FirstPage::take_next(Some(9), tabs.iter_mut().enumerate()).is_none());
+    let (_, b) = FirstPage::take_next(None, other.iter_mut().enumerate()).unwrap();
+    assert!(b.matches(&json!({"connectionId":"b"}), "orders", 0, &b.body));
+    tabs.remove(1);
+    tabs.remove(0);
+    for (i, target) in ["orders", "items"].into_iter().enumerate() {
+        let (pos, first) = FirstPage::take_next(None, tabs.iter_mut().enumerate()).unwrap();
+        assert_eq!(pos, i);
+        assert!(first.matches(&json!({"connectionId":"a"}), target, 0, &first.body));
+        assert!(FirstPage::take_next(Some(10 + i), tabs.iter_mut().enumerate()).is_none());
+    }
+    assert!(FirstPage::take_next(None, tabs.iter_mut().enumerate()).is_none());
+}
+
+#[test]
+fn a_new_target_or_edited_dsl_cannot_reuse_a_first_page_or_old_response() {
+    let a = json!({"connectionId":"a"});
+    let b = json!({"connectionId":"b"});
+    let first = FirstPage::new("a".into(), "orders", 0, 50).unwrap();
+    assert!(!first.matches(&a, "orders", 0, r#"{"size":1}"#));
+    assert!(!first.matches(&a, "orders", 1, &first.body));
+    assert!(!first.matches(&a, "items", 0, &first.body));
+    assert!(!first.matches(&b, "orders", 0, &first.body));
+    let reply = json!({"connectionId":"a","resourceName":"orders","requestSeq":3});
+    assert!(matches_response(&reply, &a, "orders", 3));
+    assert!(!matches_response(&reply, &a, "orders", 4));
+    assert!(!matches_response(&reply, &a, "items", 3));
+    assert!(!matches_response(&reply, &b, "orders", 3));
 }

@@ -18,7 +18,7 @@ impl Workbench {
                 ws.basic = !old.username.is_empty();
                 ws.alias.update(cx, |e, cx| e.set_value(old.name, w, cx));
                 ws.user.update(cx, |e, cx| e.set_value(old.username, w, cx));
-                ws.url.update(cx, |e, cx| e.set_value(old.url, w, cx));
+                ws.set_address(&old.url, w, cx);
                 if let Err(error) = self.load_profile(&new_id, w, cx) {
                     self.shelf.warning = error.message().to_owned();
                 } else {
@@ -324,10 +324,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Local<&'static str> {
         let source = self.panel_mut().backup.take().ok_or(Failure::Changed)?;
+        let reenter = source.counts.reenter > 0;
         self.shelf.undo = Some(self.shelf.store.copy_preview(source)?);
         self.restore_preferences(w, cx);
         self.panel_mut().result = None;
-        Ok("已复制清单中的记录，请重新输入凭据。下一次配置变更前可以撤销。")
+        Ok(if reenter {
+            "已应用清单中的变更，请重新输入凭据。下一次配置变更前可以撤销。"
+        } else {
+            "已应用清单中的变更。下一次配置变更前可以撤销。"
+        })
     }
     pub(super) fn undo_backup(
         &mut self,
@@ -357,10 +362,10 @@ impl Workbench {
         self.display = db.display;
         self.layout = Layout::from_geometry(sizes, theme);
         for space in &mut self.spaces {
-            space.hide_left = sizes.hide_left && !space.form;
+            space.hide_left = sizes.hide_left;
             space.hide_right = sizes.hide_right;
         }
-        self.theme(theme, w, cx);
+        self.apply_theme(theme, w, cx);
     }
     fn sample_now(&self, cx: &App) -> Option<Sample> {
         let tab = self.tab();
@@ -485,6 +490,9 @@ impl Workbench {
         let text = self.tab().editor.read(cx).value();
         match query::page(&text, self.active().engine == 2, by, size) {
             Ok(next) => {
+                if let (Some(b), Some(size)) = (&mut self.tab_mut().browse, size) {
+                    b.page = size;
+                }
                 let from_form = self.tab().is_generated(cx);
                 self.tab()
                     .editor

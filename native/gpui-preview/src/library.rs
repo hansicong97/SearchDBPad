@@ -7,14 +7,37 @@ use searchdbpad_desktop::{
 };
 use std::{path::PathBuf, time::Duration};
 
+pub(super) const PROFILE_LOADED: &str = "已载入连接，点击「连接」后再读取资源";
+
 pub(super) struct Shelf {
     pub store: Store,
+    // Window-local navigation only, never part of the persisted library.
+    pub forms: std::collections::HashMap<usize, connections::FormOrigin>,
+    pub reconnect: Option<connections::Reconnect>,
     pub warning: String,
     pub note: String,
     pub dirty: bool,
     save_ticket: u64,
     pub panel_sequence: u64,
     pub undo: Option<searchdbpad_desktop::store::legacy::Undo>,
+}
+
+// The response belongs to one profile and one authenticated endpoint. Use
+// current metadata so a rename or folder move is never undone by a late reply.
+pub(super) fn remember_authenticated(
+    store: &mut Store,
+    id: &str,
+    authenticated: &Address,
+    password: &str,
+) -> Local<()> {
+    store.transaction(|db| {
+        let current = db.profile(id)?.address.clone();
+        if !current.same_server(authenticated) {
+            return Err(Failure::Changed);
+        }
+        db.save_profile(Some(id), current, Credential::Remember(password))?;
+        Ok(())
+    })
 }
 
 fn native_dir() -> Option<PathBuf> {
@@ -41,6 +64,8 @@ impl Shelf {
         };
         Self {
             store,
+            forms: Default::default(),
+            reconnect: None,
             warning,
             note: String::new(),
             save_ticket: 0,
@@ -58,6 +83,11 @@ impl Workspace {
         let tab = &self.tabs[0];
         tab.target.is_empty()
             && tab.title.is_empty()
+            && tab.browse.is_none()
+            && !tab.favorites
+            && !tab.cells.has_changes()
+            && tab.pinned.is_none()
+            && tab.schema_job.is_none()
             && tab.pending.is_none()
             && tab.pending_condition(cx).is_none()
             && !tab.content_changed(self.engine == 2, cx)
@@ -76,15 +106,19 @@ impl Workspace {
     }
     pub fn endpoint(&self, cx: &App) -> Address {
         let name = self.alias.read(cx).value();
-        let url = self.url.read(cx).value();
+        let url = self.service_url(cx).unwrap_or_default();
         Address {
             name: if name.trim().is_empty() {
-                format!("连接 {}", self.id)
+                url.split_once("://")
+                    .and_then(|(_, host)| host.split('/').next())
+                    .filter(|host| !host.is_empty() && host.chars().count() <= 100)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("连接 {}", self.id))
             } else {
                 name.trim().into()
             },
             engine: self.engine,
-            url: url.trim().trim_end_matches('/').to_owned(),
+            url,
             username: if self.basic {
                 self.user.read(cx).value().trim().to_string()
             } else {
@@ -383,7 +417,11 @@ impl Workbench {
             return Ok(Some((id, old)));
         }
         self.active_mut().profile = Some(id);
-        self.edited(self.active().id, cx);
+        // Editing an offline profile must not save the form's blank editor
+        // over the profile's real drafts.
+        if !self.active().unused_form(cx) {
+            self.edited(self.active().id, cx);
+        }
         Ok(None)
     }
 
@@ -459,6 +497,15 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Local<()> {
+        self.load_profile_form(id, false, w, cx)
+    }
+    pub(super) fn load_profile_form(
+        &mut self,
+        id: &str,
+        settings_only: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Local<()> {
         let profile = self.shelf.store.read().profile(id)?.clone();
         if self.active().importing() {
             return Err(Failure::TransferBusy);
@@ -473,27 +520,23 @@ impl Workbench {
             self.activate_connection(existing, w, cx);
             return Ok(());
         }
-        let drafts = if profile.prefs.drafts {
+        let drafts = if !settings_only && profile.prefs.drafts {
             self.shelf.store.read().drafts(id).to_owned()
         } else {
             vec![]
         };
         self.close_panel(w, cx);
+        if self.panel.is_some() || self.composing(w, cx) || self.confirm.is_some() {
+            return Err(Failure::Busy);
+        }
         self.new_form(w, cx);
-        let a = profile.address;
+        let a = &profile.address;
         let (restored, selected) = self.restore_tabs(drafts, a.engine == 2, w, cx);
         let workspace = self.active_mut();
-        workspace.authority = None;
-        workspace.engine = a.engine;
         workspace.profile = Some(id.into());
-        workspace.basic = !a.username.is_empty();
-        workspace
-            .alias
-            .update(cx, |e, cx| e.set_value(a.name, w, cx));
-        workspace.url.update(cx, |e, cx| e.set_value(a.url, w, cx));
-        workspace
-            .user
-            .update(cx, |e, cx| e.set_value(a.username, w, cx));
+        workspace.form_mode = FormMode::Retry;
+        workspace.remember_password = profile.remembered();
+        workspace.load_address(a, w, cx);
         if !restored.is_empty() {
             workspace.tabs = restored;
             workspace.current = selected;
@@ -501,7 +544,9 @@ impl Workbench {
         } else if workspace.engine == 2 {
             workspace.tabs[0].change_language(true, w, cx);
         }
-        self.shelf.note = "已载入连接，点击「连接」后再读取资源".into();
+        if !settings_only {
+            self.shelf.note = PROFILE_LOADED.into();
+        }
         cx.notify();
         Ok(())
     }
@@ -531,16 +576,94 @@ impl Workbench {
             return;
         };
         let ws = self.active_mut();
-        ws.basic = !a.username.is_empty();
-        ws.authority = None;
-        ws.error.clear();
-        ws.clear_password(w, cx);
+        ws.load_address(&a, w, cx);
         ws.form = false;
-        self.active()
-            .user
-            .update(cx, |e, cx| e.set_value(a.username, w, cx));
-        self.active()
-            .url
-            .update(cx, |e, cx| e.set_value(a.url, w, cx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Address, Credential, Failure, Store, remember_authenticated};
+
+    #[test]
+    fn stale_login_cannot_write_to_a_different_or_deleted_profile() {
+        let mut store = Store::volatile();
+        let address = Address {
+            name: "Demo".into(),
+            url: "https://example.test:9200".into(),
+            username: "reader".into(),
+            ..Default::default()
+        };
+        let id = store
+            .edit()
+            .save_profile(None, address.clone(), Credential::Keep)
+            .unwrap();
+        let revision = store.revision();
+        for stale in [
+            Address {
+                username: "another".into(),
+                ..address.clone()
+            },
+            Address {
+                url: "https://example.test:9201".into(),
+                ..address.clone()
+            },
+            Address {
+                engine: 1,
+                ..address.clone()
+            },
+        ] {
+            assert_eq!(
+                remember_authenticated(&mut store, &id, &stale, "synthetic"),
+                Err(Failure::Changed)
+            );
+            assert_eq!(store.revision(), revision);
+            assert!(!store.read().profile(&id).unwrap().remembered());
+        }
+        store.edit().remove_profile(&id).unwrap();
+        let removed = store.revision();
+        assert!(remember_authenticated(&mut store, &id, &address, "synthetic").is_err());
+        assert_eq!(store.revision(), removed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_login_preserves_renames_and_updates_only_the_matching_account() {
+        let mut store = Store::volatile();
+        let address = Address {
+            name: "Demo".into(),
+            url: "https://example.test".into(),
+            username: "reader".into(),
+            ..Default::default()
+        };
+        let id = store
+            .edit()
+            .save_profile(None, address.clone(), Credential::Keep)
+            .unwrap();
+        let renamed = Address {
+            name: "Renamed".into(),
+            ..address.clone()
+        };
+        store
+            .edit()
+            .save_profile(Some(&id), renamed, Credential::Keep)
+            .unwrap();
+        let other = store
+            .edit()
+            .save_profile(None, address.clone(), Credential::Keep)
+            .unwrap();
+        remember_authenticated(&mut store, &id, &address, "synthetic").unwrap();
+        assert_eq!(store.read().profile(&id).unwrap().address.name, "Renamed");
+        assert!(!store.read().profile(&other).unwrap().remembered());
+        let revision = store.revision();
+        assert!(remember_authenticated(&mut store, &id, &address, "").is_err());
+        assert_eq!(store.revision(), revision);
+        assert!(
+            store
+                .read()
+                .unlock(&id)
+                .unwrap()
+                .is_some_and(|v| v.as_str() == "synthetic")
+        );
     }
 }

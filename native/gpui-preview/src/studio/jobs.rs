@@ -522,7 +522,12 @@ impl Workbench {
                     }
                     Ok(BackupResult::Reviewed(backup))=>{
                         let stats=&backup.counts;
-                        let message=format!("待复制 {} 个连接、{} 个分组、{} 个收藏、{} 个草稿和 {} 条历史。跳过 {} 项，{} 个连接需重新输入凭据。不会连接服务器或执行查询。",stats.profiles,stats.folders,stats.favorites,stats.drafts,stats.history,stats.duplicates,stats.reenter);
+                        let message=if backup.items.is_empty(){
+                            format!("没有可应用的变更。已跳过 {} 项。",stats.duplicates)
+                        } else {
+                            let settings=if backup.changes_appearance(){"将替换清单中的本机外观偏好。"}else{""};
+                            format!("{settings}待复制 {} 个连接、{} 个分组、{} 个收藏、{} 个草稿和 {} 条历史。跳过 {} 项，{} 个连接需重新输入凭据。不会连接服务器或执行查询。",stats.profiles,stats.folders,stats.favorites,stats.drafts,stats.history,stats.duplicates,stats.reenter)
+                        };
                         p.show(json!({"清单":backup.items}));
                         p.backup=Some(*backup);
                         p.message(message,false);

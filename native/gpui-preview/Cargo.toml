@@ -1,6 +1,6 @@
 [package]
 name = "searchdbpad-gpui"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 publish = false
 
@@ -12,6 +12,8 @@ probe = []
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+# Match the time types already used by gpui-component's native DatePicker.
+jiff = "=1.1.1"
 gpui-component = { version = "=1.1.0", features = ["tree-sitter"] }
 gpui-kit-assets = { version = "=1.1.0", features = ["bundled"] }
 searchdbpad-transport = { path = "../transport", features = ["desktop"] }

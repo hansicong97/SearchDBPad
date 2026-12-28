@@ -1,10 +1,15 @@
 #![windows_subsystem = "windows"]
 #![forbid(unsafe_code)]
+mod address;
+mod choices;
 #[cfg(feature = "probe")]
 mod composition;
+use address::FormMode;
+use choices::{Choice, Trigger};
 mod connections;
 mod editor;
 mod exit;
+mod filters;
 mod grid;
 mod library;
 mod studio;
@@ -88,6 +93,9 @@ fn preferred(cx: &App, name: &'static str, fallback: &'static str) -> &'static s
     }
 }
 struct Workbench {
+    choices: Option<choices::Choices>,
+    calendar: Option<view::Dates>,
+    collapsed_groups: std::collections::HashSet<String>,
     display: view::DisplaySettings,
     sheet: bool,
     home: bool,
@@ -101,6 +109,9 @@ struct Workbench {
     next_space: usize,
     next_id: usize,
     confirm: Option<Close>,
+    keep_focus: FocusHandle,
+    sidebar_focus: FocusHandle,
+    before_close: Option<FocusHandle>,
     exit: Option<exit::ExitPrompt>,
     layout: Layout,
     file_menu: Entity<gpui_component::menu::AppMenuBar>,
@@ -135,6 +146,12 @@ struct Workspace {
     host: String,
     alias: Entity<InputState>,
     url: Entity<InputState>,
+    port: Entity<InputState>,
+    path: Entity<InputState>,
+    path_visible: bool,
+    https: bool,
+    form_mode: FormMode,
+    remember_password: bool,
     user: Entity<InputState>,
     password: Entity<InputState>,
     basic: bool,
@@ -170,15 +187,23 @@ fn input(
 }
 impl Workbench {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut first = Workspace::new(1, 1, w, cx);
-        first.tabs[0].editor.update(cx, |e, cx| e.focus(w, cx));
+        let shelf = library::Shelf::new();
+        let sizes = shelf.store.read().geometry.normalized();
+        let first = Workspace::new(1, 1, sizes, w, cx);
+        let sidebar_focus = cx.focus_handle();
+        if cfg!(feature = "probe") {
+            first.tabs[0].editor.update(cx, |e, cx| e.focus(w, cx));
+        } else if first.hide_left {
+            sidebar_focus.focus(w, cx);
+        } else {
+            first.search.update(cx, |e, cx| e.focus(w, cx));
+        }
         cx.observe_window_appearance(w, |s, w, cx| {
             if s.layout.theme == 0 {
                 s.theme(0, w, cx)
             }
         })
         .detach();
-        let shelf = library::Shelf::new();
         let theme = shelf.store.read().theme as usize;
         Theme::change(
             match theme {
@@ -197,10 +222,11 @@ impl Workbench {
         let ui = preferred(cx, "Noto Sans SC", "Microsoft YaHei UI");
         let mono = preferred(cx, "IBM Plex Mono", "Consolas");
         style_fonts(ui, mono, cx);
-        let sizes = shelf.store.read().geometry.normalized();
         let layout = Layout::from_geometry(sizes, theme);
-        first.hide_right = sizes.hide_right;
         Self {
+            choices: None,
+            calendar: None,
+            collapsed_groups: Default::default(),
             display: shelf.store.read().display,
             sheet: false,
             home: !cfg!(feature = "probe"),
@@ -218,6 +244,9 @@ impl Workbench {
             next_space: 1,
             next_id: 1,
             confirm: None,
+            keep_focus: cx.focus_handle(),
+            sidebar_focus,
+            before_close: None,
             exit: None,
             layout,
             file_menu: gpui_component::menu::AppMenuBar::new(cx),
@@ -252,11 +281,14 @@ impl Workbench {
             for tab in &mut space.tabs {
                 tab.change_language(space.engine == 2, w, cx);
             }
-            space.url.update(cx, |u, cx| {
-                if matches!(u.value().as_ref(), ENDPOINT | SOLR_ENDPOINT) {
-                    u.set_value(if was_solr { ENDPOINT } else { SOLR_ENDPOINT }, w, cx);
-                }
-            });
+            let path = space.path.read(cx).value();
+            if space.engine == 2 && path.is_empty() {
+                space.path.update(cx, |e, cx| e.set_value("/solr", w, cx));
+                space.path_visible = true;
+            } else if was_solr && path == "/solr" {
+                space.path.update(cx, |e, cx| e.set_value("", w, cx));
+                space.path_visible = false;
+            }
         }
         space.invalidate_connection(w, cx);
         if restore {
@@ -331,7 +363,10 @@ impl Workbench {
             };
             tab.schema_job = None;
             match result {
-                Ok(mut v) => tab.schema = Arc::new(v["payload"].take()),
+                Ok(mut v) => {
+                    tab.schema = Arc::new(v["payload"].take());
+                    tab.grid.use_schema(&tab.schema);
+                }
                 Err(v) => tab.schema_error = public_error(&v),
             }
             #[cfg(feature = "probe")]
@@ -390,6 +425,41 @@ impl Workbench {
             && self.confirm.is_none()
             && self.active().connection["capabilities"]["documentQuery"] == true
     }
+    const APPLY_BUSY: &str = "请先等待当前查询结束或停止后再应用。";
+
+    // The wait belongs to the browse tab. Closing it drops its request. Start
+    // the next one on its own connection without activating it or moving focus.
+    fn start_next_browse(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            let space = &mut self.spaces[index];
+            let Some((position, first)) = FirstPage::take_next(
+                space.running(),
+                space
+                    .tabs
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(i, t)| Some((i, &mut t.browse.as_mut()?.first_page))),
+            ) else {
+                return;
+            };
+            let tab = &space.tabs[position];
+            if tab.favorites
+                || !space.caps("documentQuery")
+                || !space.catalog.contains(&tab.target)
+                || !space.can_read_target(&tab.target)
+                || !first.matches(
+                    &space.connection,
+                    &tab.target,
+                    space.engine,
+                    &tab.editor.read(cx).value(),
+                )
+            {
+                continue;
+            }
+            self.submit_query(index, position, first.body.into(), w, cx);
+        }
+    }
+
     fn run(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() || !self.can_run() || self.composing(w, cx) {
             return;
@@ -397,32 +467,49 @@ impl Workbench {
         // Programmatic editor updates (including paging) do not emit Change.
         // Save exactly what is submitted even when a run starts in the same turn.
         self.edited(self.active().id, cx);
+        let submitted = self.tab().editor.read(cx).value();
+        self.submit_query(self.selected, self.active().current, submitted, w, cx);
+    }
+    fn submit_query(
+        &mut self,
+        index: usize,
+        position: usize,
+        submitted: SharedString,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let start = Instant::now();
-        self.active_mut().sequence += 1;
-        let sequence = self.active().sequence;
-        let id = self.active().connection["connectionId"]
+        let space = &mut self.spaces[index];
+        space.sequence += 1;
+        let sequence = space.sequence;
+        let id = space.connection["connectionId"]
             .as_str()
             .unwrap_or_default();
-        let owner = self.tab().id;
-        let submitted = self.tab().editor.read(cx).value();
-        let (body, message) = match request(
-            id,
-            &self.tab().target,
-            sequence,
-            self.active().engine == 2,
-            &submitted,
-        ) {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.tab_mut().state = Status::Error(e);
-                cx.notify();
-                return;
-            }
+        let tab = &mut space.tabs[position];
+        let owner = tab.id;
+        let (body, message) =
+            match request(id, &tab.target, sequence, space.engine == 2, &submitted) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    tab.state = Status::Error(e);
+                    cx.notify();
+                    return;
+                }
+            };
+        if self.selected == index
+            && space.current == position
+            && self.shelf.note == Self::CHECK_TARGET
+        {
+            self.shelf.note.clear();
+        }
+        tab.start_grid_request();
+        tab.state = Status::Running;
+        let session = space.session.clone();
+        let record = if tab.browse.is_some() {
+            None
+        } else {
+            self.start_history(cx)
         };
-        self.tab_mut().reset();
-        self.tab_mut().state = Status::Running;
-        let record = self.start_history(cx);
-        let session = self.active().session.clone();
         #[cfg(feature = "probe")]
         let finished = Arc::new(std::sync::OnceLock::new());
         #[cfg(feature = "probe")]
@@ -433,7 +520,7 @@ impl Workbench {
             let _ = worker.set(Instant::now());
             reply
         });
-        self.tab_mut().pending = Some(Active {
+        self.spaces[index].tabs[position].pending = Some(Active {
             record,
             submitted_at: start,
             sequence,
@@ -505,6 +592,9 @@ impl Workbench {
         let Some(active) = Active::take_completed(&mut tab.pending, sequence, via) else {
             return;
         };
+        if self.selected == index && self.shelf.note == Self::APPLY_BUSY {
+            self.shelf.note.clear();
+        }
         if space.closing == Some(owner) {
             space.closing = None;
             if let Some(record) = &active.record {
@@ -517,6 +607,7 @@ impl Workbench {
                 );
             }
             self.remove_tab(index, owner, w, cx);
+            self.start_next_browse(index, w, cx);
             return;
         }
         if foreground
@@ -539,13 +630,15 @@ impl Workbench {
                     original,
                 }),
                 submitted,
-            )) if v["payload"]["requestSeq"] == sequence
-                && v["payload"]["connectionId"] == space.connection["connectionId"]
-                && v["payload"]["resourceName"] == tab.target =>
-            {
+            )) if matches_response(&v["payload"], &space.connection, &tab.target, sequence) => {
                 tab.grid.solr = space.engine == 2;
                 tab.grid.set_response(v["payload"].take(), original);
+                tab.grid.use_schema(&tab.schema);
                 tab.grid.set_paging(&submitted);
+                if let Some(b) = &tab.browse {
+                    tab.grid.order = b.order.clone();
+                }
+                tab.finish_grid_request();
                 tab.sample_time = Some(searchdbpad_desktop::query::stamp());
                 Status::Success
             }
@@ -584,12 +677,17 @@ impl Workbench {
                 },
             );
         }
+        self.start_next_browse(index, w, cx);
         cx.notify();
     }
     fn stop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.stop_tab(self.tab().id, w, cx);
     }
     fn stop_tab(&mut self, owner: usize, w: &mut Window, cx: &mut Context<Self>) {
+        // Disconnect may drop the entire workspace before finish can run.
+        if self.shelf.note == Self::APPLY_BUSY {
+            self.shelf.note.clear();
+        }
         let space = self.active_mut();
         if let Some(pending) = space
             .tabs
@@ -628,6 +726,12 @@ impl Workbench {
     fn theme(&mut self, value: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.layout.theme = value;
         self.store_appearance(cx);
+        self.apply_theme(value, w, cx);
+    }
+
+    // The recovery transaction is already persisted. Repainting must not
+    // advance its revision and invalidate the just-issued undo token.
+    fn apply_theme(&mut self, value: usize, w: &mut Window, cx: &mut Context<Self>) {
         Theme::change(
             match value {
                 1 => ThemeMode::Light,

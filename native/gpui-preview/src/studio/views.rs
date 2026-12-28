@@ -534,7 +534,7 @@ impl Workbench {
                                 p,
                             )),
                     )
-                    .child(div().truncate().child(ws.url.read(cx).value()))
+                    .child(div().truncate().child(ws.endpoint(cx).url))
                     .child(
                         wrap().child(field("名称", &ui.principal, p)).child(
                             spread()
@@ -1265,7 +1265,7 @@ impl Workbench {
                 .when(ui.backup.as_ref().is_some_and(|b|!b.items.is_empty()),|b|b.child(action("copy-backup","确认复制…",p)
                     .on_click(cx.listener(|s,_,w,cx|{
                         let detail=s.panel().status.clone();
-                        s.panel_mut().prompt(Confirm::Copy,"将清单中的记录复制到原生客户端",detail,"",w,cx);
+                        s.panel_mut().prompt(Confirm::Copy,"确认应用清单中的变更",detail,"",w,cx);
                     }))))
                 .when(self.shelf.undo.as_ref().is_some_and(|u|self.shelf.store.can_undo(u)),|b|b.child(action("undo-backup","撤销上次复制…",p).text_color(p.danger)
                     .on_click(cx.listener(|s,_,w,cx|s.panel_mut().prompt(Confirm::Undo,"撤销上次复制","恢复复制前的本地状态，保留所有来源文件。","",w,cx)))))))

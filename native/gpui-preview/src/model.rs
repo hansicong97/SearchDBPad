@@ -5,9 +5,6 @@ pub const DSL: &str = "{\n  \"query\": {\n    \"match_all\": {}\n  },\n  \"size\
 pub const SOLR: &str = "{\n  \"q\": \"*:*\",\n  \"fq\": [],\n  \"rows\": 20\n}";
 pub const ENGINES: [&str; 3] = ["elasticsearch", "opensearch", "solr"];
 pub const TITLES: [&str; 3] = ["Elasticsearch", "OpenSearch", "Solr"];
-pub const ENDPOINT: &str = "http://127.0.0.1:9200";
-pub const SOLR_ENDPOINT: &str = "http://127.0.0.1:8983/solr";
-
 pub fn field_token(prefix: &str, name: &str) -> String {
     let mut inside = false;
     let mut escaped = false;
@@ -26,6 +23,66 @@ pub fn field_token(prefix: &str, name: &str) -> String {
 }
 
 pub const MAX_BODY: usize = 256 * 1024;
+
+// Only a fresh catalog browse can schedule a query. Neither a DSL editor
+// nor a filter draft can supply the contents of this one-shot request.
+pub(super) struct FirstPage {
+    connection: String,
+    target: String,
+    engine: usize,
+    pub(super) body: String,
+}
+
+impl FirstPage {
+    pub(super) fn new(
+        connection: String,
+        target: &str,
+        engine: usize,
+        page: u64,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            connection,
+            target: target.to_owned(),
+            engine,
+            body: crate::filters::build(&[], engine == 2, &Default::default(), page)?,
+        })
+    }
+
+    pub(super) fn matches(
+        &self,
+        connection: &Value,
+        target: &str,
+        engine: usize,
+        editor: &str,
+    ) -> bool {
+        !self.connection.is_empty()
+            && connection["connectionId"] == self.connection
+            && self.target == target
+            && self.engine == engine
+            && self.body == editor
+    }
+
+    pub(super) fn take_next<'a>(
+        running: Option<usize>,
+        mut tabs: impl Iterator<Item = (usize, &'a mut Option<Self>)>,
+    ) -> Option<(usize, Self)> {
+        if running.is_some() {
+            return None;
+        }
+        tabs.find_map(|(index, slot)| slot.take().map(|first| (index, first)))
+    }
+}
+
+pub(super) fn matches_response(
+    payload: &Value,
+    connection: &Value,
+    target: &str,
+    sequence: u64,
+) -> bool {
+    payload["requestSeq"] == sequence
+        && payload["connectionId"] == connection["connectionId"]
+        && payload["resourceName"] == target
+}
 
 fn parsed_body(text: &str) -> Result<Value, String> {
     if text.len() > MAX_BODY {

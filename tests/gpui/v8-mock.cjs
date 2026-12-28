@@ -1,17 +1,38 @@
 const http=require('node:http'),fs=require('node:fs')
 const path=process.env.SDBP_TEST_PATH
+const { orders, properties, search, select } = require('./v8-orders.cjs')
+const rows = orders()
 const server=http.createServer(async(req,res)=>{
  let data=''
  for await(const part of req)data+=part
  fs.appendFileSync(path+'/requests',req.method+' '+req.url+' '+data+'\n')
  const json=x=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x))}
+ const url = new URL(req.url, 'http://127.0.0.1')
+ if (url.pathname === '/products/') return json({ version: { distribution: 'opensearch', number: '2.14.0' } })
+ if (url.pathname === '/solr/admin/info/system') return json({ mode: 'std', lucene: { 'solr-spec-version': '9.3.0' } })
+ if (url.pathname === '/solr/admin/cores') return json({ status: { orders: { name: 'orders' } } })
+ if (url.pathname === '/solr/orders/schema') {
+   const fields = Object.keys(rows[0]._source).filter(key => key !== 'user')
+     .map(name => ({ name, type: ({ amount: 'pdouble', created_at: 'pdate', verified: 'boolean', note: 'text_general' })[name] || 'string' }))
+   fields.push({ name: 'id', type: 'string' }, { name: 'user_id', type: 'string' })
+   return json({ schema: { uniqueKey: 'id', fields } })
+ }
+ if (url.pathname === '/solr/orders/select') {
+   try { return json(select(rows, url.searchParams)) } catch { res.statusCode = 400; return json({}) }
+ }
+ if(req.url.startsWith('/offline')){res.statusCode=503;return json({})}
+ if(req.url.startsWith('/limited/_cat/indices')){res.statusCode=403;return json({})}
  if(req.url.includes('_cat/indices'))return json(['orders','order-items','refunds','users'].map(index=>({index})))
- if(req.url.endsWith('_mapping'))return json({orders:{mappings:{properties:{status:{type:'keyword'},amount:{type:'double'},city:{type:'keyword'}}}}})
+ if(req.url.endsWith('_mapping'))return json({orders:{mappings:{properties}}})
  if(req.url.includes('_search')){
- const rows=Array.from({length:50},(_,i)=>({_index:'orders',_id:'ORD-'+(20716-i),_source:{status:['paid','failed','pending'][i%3],amount:329+i,city:['上海','杭州','北京'][i%3],channel:'web',created_at:'2026-12-24 16:46:32',reason:i%3===1?'timeout':null,user:{id:'U-'+(1024+i)}}}))
  if(req.url.includes('refunds')){res.statusCode=403;return json({})}
- const hits=req.url.includes('users')?[]:data.includes('failed')?rows.filter(x=>x._source.status==='failed').reverse():rows
- return setTimeout(()=>json({took:6,hits:{total:{value:hits.length,relation:'eq'},hits}}),req.url.includes('order-items')?5000:80)
+ try {
+   const result = search(req.url.includes('users') ? [] : rows, JSON.parse(data || '{}'))
+   return setTimeout(() => json(result), req.url.includes('order-items') ? 5000 : 80)
+ } catch {
+   res.statusCode = 400
+   return json({})
+ }
  }
  json({name:'fixture',cluster_name:'fixture',version:{number:'8.6.1'}})
 })

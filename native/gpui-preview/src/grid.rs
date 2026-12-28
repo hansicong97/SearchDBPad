@@ -9,10 +9,14 @@ use std::{ops::Range, rc::Rc};
 
 mod columns;
 mod projection;
+mod selection;
+mod table;
+pub(crate) use selection::Selection;
+const GUTTER: f32 = 22.;
 pub(crate) use columns::Adjust;
 const MAX_COLUMNS: usize = 32;
 const AVAILABLE: usize = 256;
-const ID_WIDTH: f32 = 128.;
+const ID_WIDTH: f32 = 106.;
 
 #[derive(Default)]
 pub(crate) struct Pagination {
@@ -49,6 +53,7 @@ impl Grid {
 #[derive(Default)]
 pub struct Grid {
     pub solr: bool,
+    solr_key: Option<String>,
     payload: Value,
     original: Option<Original>,
     columns: Vec<String>,
@@ -56,6 +61,10 @@ pub struct Grid {
     projection: projection::Projection,
     prefs: columns::Preferences,
     pub(crate) page: Pagination,
+    pub(crate) selection: Option<Selection>,
+    pub(crate) order: crate::filters::Sort,
+    row_order: Vec<usize>,
+    active_anchor: crate::Trigger,
     resize: Option<(usize, f32, f32)>,
     viewport: Viewport,
     visible: Range<usize>,
@@ -213,6 +222,56 @@ fn format_cell(value: Option<&Value>) -> String {
 }
 
 impl Grid {
+    // Catalog and first page are concurrent. Only a schema for this exact
+    // connection and target may identify a field as the Solr primary key.
+    pub(crate) fn use_schema(&mut self, schema: &Value) {
+        self.solr_key = if self.solr
+            && schema["connectionId"].is_string()
+            && schema["connectionId"] == self.payload["connectionId"]
+            && schema["resourceName"].is_string()
+            && schema["resourceName"] == self.payload["resourceName"]
+        {
+            schema["uniqueKey"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
+    }
+    pub(crate) fn cell(&self, index: usize, key: &str) -> Option<&Value> {
+        let hit = hits(&self.payload).get(index)?;
+        if key == "_id" {
+            hit.get("id").filter(|v| !v.is_null()).or_else(|| {
+                let key = self.solr_key.as_deref()?;
+                hit.get("fields")?
+                    .get(key)
+                    .filter(|v| v.is_string() || v.is_number())
+            })
+        } else {
+            self.projection.get(hit, key)
+        }
+    }
+
+    pub(crate) fn page_values(&self, key: &str) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        (0..hits(&self.payload).len())
+            .filter_map(|i| {
+                let value = self.cell(i, key)?;
+                let text = match value {
+                    Value::Number(_) | Value::Bool(_) => value.to_string(),
+                    Value::String(s)
+                        if s.len() <= 512
+                            && !s.trim().is_empty()
+                            && !s.chars().any(char::is_control) =>
+                    {
+                        s.clone()
+                    }
+                    _ => return None,
+                };
+                seen.insert(text.clone()).then_some(text)
+            })
+            .take(100)
+            .collect()
+    }
+
     pub fn set_response(&mut self, payload: Value, original: String) {
         self.set(payload);
         self.original = Some(Original::new(original, self.solr));
@@ -315,214 +374,15 @@ impl Grid {
         self.visible.clone()
     }
 
-    fn header(
-        &self,
-        p: Palette,
-        cx: &Context<Workbench>,
-        schema: &Value,
-        mono: &'static str,
-    ) -> Div {
-        let fields = schema["fields"].as_array().map_or(&[][..], Vec::as_slice);
-        let cell = |name: &str, width| {
-            let kind = fields
-                .iter()
-                .find(|v| v["name"] == name)
-                .and_then(|v| v["type"].as_str())
-                .unwrap_or("");
-            div()
-                .w(px(width))
-                .flex_none()
-                .px(px(12.))
-                .truncate()
-                .child(name.to_owned())
-                .when(!kind.is_empty(), |b| {
-                    b.child(
-                        div()
-                            .font_family(mono)
-                            .font_weight(FontWeight::NORMAL)
-                            .text_size(px(11.))
-                            .text_color(p.muted)
-                            .child(kind.to_string()),
-                    )
-                })
-        };
-        div()
-            .flex()
-            .items_center()
-            .flex_none()
-            .h(px(if schema.is_null() { 32. } else { 45. }))
-            .border_b_1()
-            .border_color(p.border)
-            .bg(p.sidebar)
-            .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.muted)
-            .child(cell(if self.solr { "主键" } else { "_id" }, ID_WIDTH))
-            .children(self.columns.iter().enumerate().map(|(i, name)| {
-                let handle = div().id(("resize-column", i));
-                #[cfg(feature = "probe")]
-                let handle = crate::studio::driver::mark(handle, &("resize-column", i).into());
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h_full()
-                    .child(cell(name, self.width(name) - 6.))
-                    .child(
-                        handle
-                            .cursor(CursorStyle::ResizeColumn)
-                            .w(px(6.))
-                            .h_full()
-                            .flex_none()
-                            .hover(move |t| t.bg(p.accent))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                                    let g = &mut s.tab_mut().grid;
-                                    if let Some(k) = g.columns.get(i) {
-                                        if e.click_count == 2 {
-                                            g.prefs.reset_width(k);
-                                        } else {
-                                            g.resize = Some((i, e.position.x.into(), g.width(k)));
-                                        }
-                                    }
-                                    w.prevent_default();
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-            }))
-            .children(
-                self.frozen()
-                    .map(|(name, left)| self.fixed(name, left, name.to_owned(), p)),
-            )
-    }
-
-    fn row(
-        &self,
-        index: usize,
-        p: Palette,
-        density: usize,
-        cx: &Context<Workbench>,
-    ) -> Stateful<Div> {
-        let hit = &self.payload["hits"][index];
-        let selected = self.document.as_ref().is_some_and(|(i, _)| *i == index);
-        #[cfg(not(feature = "probe"))]
-        let key_cell = div();
-        #[cfg(feature = "probe")]
-        let key_cell = crate::studio::driver::mark(
-            div().id(("result-row", index)),
-            &("result-row", index).into(),
-        );
-        div()
-            .id(("hit", index))
-            .flex()
-            .items_center()
-            .w_full()
-            .h(px([25., 30., 38.][density]))
-            .cursor_pointer()
-            .border_b_1()
-            .border_color(p.border)
-            .bg(if selected {
-                p.soft
-            } else if index.is_multiple_of(2) {
-                p.raised
-            } else {
-                p.surface
-            })
-            .hover(move |s| s.bg(p.soft))
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.tab_mut().grid.expand(index);
-                cx.notify();
-            }))
-            .child(
-                key_cell
-                    .w(px(ID_WIDTH))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .px(px(12.))
-                    .text_color(p.accent)
-                    .child(if selected { "⌄" } else { "›" })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("Consolas")
-                            .child(format_cell(hit.get("id"))),
-                    ),
-            )
-            .children(self.columns.iter().map(|name| {
-                let value = self.projection.get(hit, name);
-                let text = format_cell(value);
-                let mut cell = div()
-                    .w(px(self.width(name)))
-                    .border_r_1()
-                    .border_color(p.border)
-                    .px(px(12.))
-                    .flex_none()
-                    .truncate();
-                if name == "status"
-                    && matches!(text.as_str(), "failed" | "paid" | "pending" | "cancelled")
-                {
-                    let color = match text.as_str() {
-                        "failed" => p.danger,
-                        "pending" => rgb(0xbd790e),
-                        "cancelled" => p.muted,
-                        _ => p.accent,
-                    };
-                    cell = cell
-                        .flex()
-                        .gap(px(6.))
-                        .items_center()
-                        .text_color(color)
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(5.))
-                                .items_center()
-                                .rounded_full()
-                                .px(px(9.))
-                                .bg(Rgba { a: 0.1, ..color })
-                                .child(div().size(px(5.)).rounded_full().bg(color))
-                                .child(text),
-                        );
-                    return cell;
-                } else if value.is_none_or(Value::is_null) {
-                    cell = cell.text_color(p.muted);
-                }
-                cell.child(text)
-            }))
-            .children(self.frozen().map(|(name, left)| {
-                self.fixed(name, left, format_cell(self.projection.get(hit, name)), p)
-            }))
-    }
-
     pub(crate) fn frozen(&self) -> impl Iterator<Item = (&str, f32)> {
         let offset = -f32::from(self.viewport.x.offset().x);
-        self.frozen_at(offset, self.viewport.x.bounds().size.width.into())
+        self.frozen_at(
+            offset,
+            f32::from(self.viewport.x.bounds().size.width) - GUTTER,
+        )
+        .map(|(key, left)| (key, left + GUTTER))
     }
 
-    fn fixed(&self, key: &str, left: f32, text: String, p: Palette) -> Div {
-        div()
-            .absolute()
-            .left(px(left))
-            .top_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .px(px(12.))
-            .w(px(self.width(key)))
-            .bg(p.soft)
-            .border_r_1()
-            .border_color(p.border)
-            .text_color(p.accent)
-            .child(div().w_full().truncate().child(text))
-    }
     pub(crate) fn drag_column(&mut self, x: Option<f32>) -> bool {
         let Some((i, from, start)) = self.resize else {
             return false;
@@ -536,44 +396,15 @@ impl Grid {
         }
         true
     }
-    fn table(
-        &self,
-        cx: &Context<Workbench>,
-        p: Palette,
-        schema: &Value,
-        mono: &'static str,
-        density: usize,
-    ) -> Div {
-        let width = ID_WIDTH + self.columns.iter().map(|k| self.width(k)).sum::<f32>();
-        let list = uniform_list(
-            "hits",
-            hits(&self.payload).len(),
-            cx.processor(move |app, range: Range<usize>, _, cx| {
-                app.tab_mut().grid.visible = range.clone();
-                range
-                    .map(|index| app.tab().grid.row(index, p, density, cx))
-                    .collect()
-            }),
-        )
-        .with_sizing_behavior(ListSizingBehavior::Auto)
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .track_scroll(&self.viewport.y);
-        self.viewport.frame(
-            "table-scroll",
-            width,
-            div().child(self.header(p, cx, schema, mono)).child(list),
-        )
-    }
-
     fn inspector(&self, cx: &Context<Workbench>, p: Palette) -> Option<Div> {
         let (index, view) = self.document.as_ref()?;
-        let id = format_cell(self.payload["hits"][*index].get("id"));
+        let id = format_cell(self.cell(*index, "_id"));
         Some(
             div()
-                .w(relative(0.51))
+                .w(relative(0.42))
+                .max_w(px(468.))
                 .min_w(px(222.))
+                .bg(p.raised)
                 .h_full()
                 .flex_none()
                 .border_l_1()
@@ -595,7 +426,7 @@ impl Grid {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(p.accent)
-                                .child(format!("文档  {id}")),
+                                .child(format!("记录详情  {id}")),
                         )
                         .child(
                             div()
@@ -615,10 +446,9 @@ impl Grid {
                                 .px(px(8.))
                                 .cursor_pointer()
                                 .child("收起")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.tab_mut().grid.document = None;
-                                    cx.notify();
-                                })),
+                                .on_click(
+                                    cx.listener(|app, _, w, cx| app.show_details(false, w, cx)),
+                                ),
                         ),
                 )
                 .child(div().flex_1().min_h_0().child(view.render(p))),
@@ -630,9 +460,9 @@ impl Grid {
         cx: &mut Context<Workbench>,
         p: Palette,
         width: f32,
-        schema: &Value,
+        tab: &crate::QueryTab,
+        display: crate::view::DisplaySettings,
         mono: &'static str,
-        density: usize,
     ) -> impl IntoElement + use<> {
         let count = hits(&self.payload).len();
         let relation = if self.payload["totalRelation"] == "gte" {
@@ -640,7 +470,7 @@ impl Grid {
         } else {
             ""
         };
-        let tab = |label: &'static str, json| {
+        let view_tab = |label: &'static str, json| {
             let selected = self.json == json;
             let node = div().id(label);
             #[cfg(feature = "probe")]
@@ -675,8 +505,8 @@ impl Grid {
             .border_color(p.border)
             .bg(p.surface)
             .whitespace_nowrap()
-            .child(tab("表格", false))
-            .child(tab("JSON", true))
+            .child(view_tab("表格", false))
+            .child(view_tab("JSON", true))
             .child(
                 div()
                     .ml(px(12.))
@@ -752,13 +582,14 @@ impl Grid {
                 .size_full()
                 .flex()
                 .overflow_hidden()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.table(cx, p, schema, mono, density)),
-                )
+                .child(div().flex_1().min_w_0().h_full().child(self.table(
+                    cx,
+                    p,
+                    tab,
+                    display.types,
+                    mono,
+                    display.density,
+                )))
                 .children(self.inspector(cx, p))
         };
         div()
@@ -770,6 +601,9 @@ impl Grid {
             .text_size(px(13.))
             .bg(p.raised)
             .child(div().flex_1().min_h_0().child(body))
+            .when(!self.json && count > 0 && tab.cells.open, |d| {
+                d.child(tab.cell_view(p, width, cx))
+            })
             .child(bar)
     }
 }

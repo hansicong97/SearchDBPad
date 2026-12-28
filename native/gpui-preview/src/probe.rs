@@ -173,7 +173,7 @@ impl Workbench {
                     let engine=match env::var("SDBP_FIXTURE_ENGINE").as_deref(){Ok("solr")=>2,Ok("opensearch")=>1,_=>0};
                     for _ in 0..engine {s.switch_engine(w,cx)}
                 }
-                s.active().url.update(cx,|e,cx|e.set_value(url,w,cx));
+                s.active_mut().set_address(&url,w,cx);
                 if env::var("SDBP_FIXTURE_MODE").as_deref()==Ok("Tls") && env::var("SDBP_GP_MODE").as_deref()==Ok("workbench") {
                     s.probe.as_mut().unwrap().send(json!({"event":"form"}),now());
                 } else if env::var("SDBP_FIXTURE_MODE").as_deref()==Ok("Credentials") && env::var("SDBP_GP_MODE").as_deref()==Ok("workbench") {
@@ -343,9 +343,7 @@ impl Workbench {
                             .unwrap();
                         assert!(port > 1024);
                         let space = self.active_mut();
-                        space.url.update(cx, |e, cx| {
-                            e.set_value(format!("http://127.0.0.1:{port}"), w, cx)
-                        });
+                        space.set_address(&format!("http://127.0.0.1:{port}"), w, cx);
                         space
                             .alias
                             .update(cx, |e, cx| e.set_value("北京订单", w, cx));
@@ -379,9 +377,7 @@ impl Workbench {
                     Some("http-metadata") if self.can_connect(w, cx) && self.panel.is_none() => {
                         // Reserved invalid host. The probe never dispatches this URL.
                         let space = self.active_mut();
-                        space.url.update(cx, |e, cx| {
-                            e.set_value("http://example.invalid:9200/fixture", w, cx)
-                        });
+                        space.set_address("http://example.invalid:9200/fixture", w, cx);
                         space.basic = text == "basic";
                         if space.basic {
                             space

@@ -71,6 +71,14 @@ impl Workbench {
                 "{unsaved} 个查询标签未完整保存为草稿。退出后会丢失未保存的修改。"
             ));
         }
+        if self
+            .spaces
+            .iter()
+            .flat_map(|ws| &ws.tabs)
+            .any(|t| t.cells.has_changes())
+        {
+            notes.push("单元格编辑和草稿仅保留在当前标签页，退出会丢弃这些内容。".into());
+        }
         if self.panel.as_ref().is_some_and(Panel::unsent) {
             notes.push("当前管理表单还有未提交的修改。".to_owned());
         }

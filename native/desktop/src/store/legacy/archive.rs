@@ -5,8 +5,12 @@ use super::{Counts, Credential, Failure, Group, Library, Preview, Result, Store,
 use crate::{
     file::{Part, validate_destination},
     protection,
-    store::{MAX_DISK, MAX_PLAIN, Snapshot, bounded, entries::check_record_capacity, key},
+    store::{
+        DisplaySettings, MAX_DISK, MAX_PLAIN, Snapshot, bounded, entries::check_record_capacity,
+        key,
+    },
 };
+use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -16,6 +20,60 @@ use std::{
 use zeroize::Zeroizing;
 
 const ARCHIVE: &str = "account-recovery.v1";
+
+// Library's serde defaults intentionally make a missing display object look
+// like the factory settings. For a recovery copy, absence means keep local
+// preferences. Inspect only the shape, without a second copy of the records.
+#[derive(serde::Deserialize)]
+struct ArchiveShape {
+    #[serde(default, deserialize_with = "mark_present")]
+    display: bool,
+}
+
+fn mark_present<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(input)?;
+    Ok(true)
+}
+
+fn display_changes(old: DisplaySettings, new: DisplaySettings, items: &mut Vec<String>) {
+    let density = |n| match n {
+        0 => "紧凑",
+        2 => "宽松",
+        _ => "标准",
+    };
+    let types = |value| if value { "开启" } else { "关闭" };
+    let toolbar = |icons| {
+        if icons {
+            "仅图标"
+        } else {
+            "图标和文字"
+        }
+    };
+    if old.density != new.density {
+        items.push(format!(
+            "表格行高  {} → {}",
+            density(old.density),
+            density(new.density)
+        ));
+    }
+    if old.types != new.types {
+        items.push(format!(
+            "显示字段类型  {} → {}",
+            types(old.types),
+            types(new.types)
+        ));
+    }
+    if old.icons != new.icons {
+        items.push(format!(
+            "顶部工具栏  {} → {}",
+            toolbar(old.icons),
+            toolbar(new.icons)
+        ));
+    }
+    if old.page != new.page {
+        items.push(format!("默认每页条数  {} → {}", old.page, new.page));
+    }
+}
 
 impl Snapshot {
     /// Called from the background executor. Freezing an immutable snapshot
@@ -185,10 +243,28 @@ impl Store {
             counts.history += 1;
             next.history.push(record);
         }
-        if fresh && (next.geometry != source.geometry || next.theme != source.theme) {
-            next.theme = source.theme;
-            next.geometry = source.geometry.normalized();
-            items.push("恢复备份的主题和分栏".into());
+        if fresh {
+            if next.theme != source.theme {
+                let modes = ["跟随系统", "浅色", "深色"];
+                items.push(format!(
+                    "颜色模式  {} → {}",
+                    modes[next.theme as usize], modes[source.theme as usize]
+                ));
+                next.theme = source.theme;
+            }
+            let sizes = source.geometry.normalized();
+            if next.geometry != sizes {
+                items.push("用备份中的分栏宽度、位置与显隐替换本机设置".into());
+                next.geometry = sizes;
+            }
+            if next.display != source.display
+                && serde_json::from_slice::<ArchiveShape>(&raw)
+                    .map_err(|_| Failure::Format)?
+                    .display
+            {
+                display_changes(next.display, source.display, &mut items);
+                next.display = source.display;
+            }
         }
         next.check()?;
         check_record_capacity(&next)?;
@@ -205,5 +281,56 @@ impl Store {
             original: Arc::clone(&self.db),
             revision: self.revision,
         })
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::store::Theme;
+    use std::fs;
+
+    #[test]
+    fn missing_display_does_not_mean_an_explicit_reset() {
+        let source = Library {
+            theme: Theme::Dark,
+            ..Library::default()
+        };
+        let mut raw = serde_json::to_value(&source).unwrap();
+        raw.as_object_mut().unwrap().remove("display");
+        let mut db = Store::volatile();
+        let current = DisplaySettings {
+            page: 20,
+            icons: true,
+            ..Default::default()
+        };
+        db.edit().display = current;
+        let path = std::env::temp_dir().join(format!("sdbp-{}.sdbpad", key()));
+        let preview = |db: &Store, value: &serde_json::Value| {
+            let encrypted = protection::seal(&serde_json::to_vec(value).unwrap(), ARCHIVE).unwrap();
+            fs::write(&path, encrypted.as_slice()).unwrap();
+            let plan = db.preview_file(&path).unwrap();
+            fs::remove_file(&path).unwrap();
+            plan
+        };
+        let plan = preview(&db, &raw);
+        assert_eq!(plan.next.display, current);
+        assert_eq!(plan.next.theme, Theme::Dark);
+        let undo = db.copy_preview(plan).unwrap();
+        db.undo_copy(&undo).unwrap();
+        assert_eq!(db.read().theme, Theme::System);
+        assert_eq!(db.read().display, current);
+        raw["display"] = serde_json::json!({"density":77,"types":false,"icons":"yes","page":100});
+        let plan = preview(&db, &raw);
+        assert_eq!(
+            plan.next.display,
+            DisplaySettings {
+                types: false,
+                page: 100,
+                ..Default::default()
+            }
+        );
+        raw["display"] = serde_json::Value::Null;
+        assert_eq!(preview(&db, &raw).next.display, DisplaySettings::default());
     }
 }
