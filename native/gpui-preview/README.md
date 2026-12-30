@@ -1,16 +1,20 @@
 # SearchDBPad Native · GPUI 客户端
 
-Windows x64 正式版 `1.0.1` 由 Rust、GPUI 和 D3D11 构建。它复用 [V1 核心](../README.md)、[N2 会话及桌面能力](../transport/README.md) 与[原生桌面服务](../desktop/README.md)。[历史 RC 验收](../../docs/releases/2026-12-24-gpui-rc2.md)单列真实服务、实际窗口、模拟、安装和性能对照。Windows 仅交付常规 GPUI。参见[V8 工作台](../../docs/plans/2026-12-24-v8-native.md)。
+Windows x64 正式版 [1.0.2](../../docs/releases/v1.0.2.md) 由 Rust、GPUI 和 D3D11 构建。它复用 [V1 核心](../README.md)、[N2 会话及桌面能力](../transport/README.md) 与[原生桌面服务](../desktop/README.md)。[本轮验证](../../docs/plans/v1.0.2-verification.md)与[历史 RC 验收](../../docs/releases/2026-12-24-gpui-rc2.md)分开记录。Windows 仅交付常规 GPUI。参见[查询与恢复](../../docs/plans/v1.0.2-query-recovery.md)和 [V8 工作台](../../docs/plans/2026-12-24-v8-native.md)。
 
 ## 试用与回退
 
-日常打包见 `release/windows/latest.json` 指向的批次目录。另有 `release/gpui-rc2/` 保留完整对照实验及原构建。优先解压 `SearchDBPad-GPUI-1.0.1-x64.zip` 到新目录，运行其中唯一的 `searchdbpad-gpui.exe`。可用同目录的 `SHA256SUMS.txt` 核对散列。独立安装程序为 `SearchDBPad-Native-1.0.1-x64-Setup.exe`。两个包都未签名。需要 Windows x64、D3D11、DirectWrite 和系统 DLL，无需安装 Node、Rust、WebView2 或搜索引擎。`release/gpui-rc2/parallel/` 只供测试并行启动补丁，单独解压。
+日常打包见 `release/windows/latest.json` 指向的批次目录。另有 `release/gpui-rc2/` 保留完整对照实验及原构建。优先解压 `SearchDBPad-GPUI-1.0.2-x64.zip` 到新目录，运行其中唯一的 `searchdbpad-gpui.exe`。可用同目录的 `SHA256SUMS.txt` 核对散列。独立安装程序为 `SearchDBPad-Native-1.0.2-x64-Setup.exe`。两个包都未签名。需要 Windows x64、D3D11、DirectWrite 和系统 DLL，无需安装 Node、Rust、WebView2 或搜索引擎。`release/gpui-rc2/parallel/` 只供测试并行启动补丁，单独解压。
 
 安装版和便携版共享当前 Windows 账户下的 `%LOCALAPPDATA%\SearchDBPad.Native`，不会扫描或转换 Electron、Tauri 的文件。旧版无法识别新版专有数据。切换程序前先完成或停止文件任务并保存工作。卸载保留原生库。服务端已提交的更改不随程序回退。
 
 ## 从连接到查询
 
 首页点新建打开居中连接窗。可选择仅保存、保存并连接或临时连接。点击索引默认浏览 50 条。可应用筛选与排序，再通过「DSL 查询」或「Solr 参数」复制已应用请求到独立标签。浏览筛选不记历史或收藏。展开索引，点击「收藏」进入可搜索的列表。点 K 或 Alt+Home 返回首页。齿轮打开设置，更多选项在「本机数据与帮助」。
+
+首次打开时筛选收起。展开后可为第 2 至 4 行选择「且」或「或」，先算「且」。收起保留未提交的输入，刷新和表头排序只用上次提交的条件。查询失败时可以重试，或用同一标签上次成功的条件重新读取。停止后请等「重新查询」可用。提交后不再展示旧记录，重新打开详情后才可带入管理。
+
+Solr 的 q 单独限制匹配范围。fq 每行一条，简单的 `字段:值` 支持组合。设置中的「Solr 匹配总数」只影响新开的 Solr 9 浏览标签。默认跟随服务端，允许近似的阈值为 1 至 2147483646。点击「完成」保存。复制到独立查询时会单独说明浏览使用的计数参数，手动运行不自动添加。
 
 1. 选择 Elasticsearch、OpenSearch 或 Solr，填地址。Solr 基址包含 `/solr`。支持无认证与 Basic。推荐 HTTPS。仅回环 HTTP 允许 Basic，远程明文 HTTP 只允许匿名并须当次确认。私有 HTTPS 可手动选择单份公共 PEM 证书，独立核对 SHA-256 后仅为当前连接信任，仍校验主机名。起始状态只读。**测试连接**不会打开工作会话。
 2. 连接后点资源名。**Ctrl+L** 定位完整目标，输入后按 Enter。ES / OpenSearch 可读具体索引、别名、逗号列表或前缀匹配，写操作要求明确目标。目录受限时仅能输入单个已知目标查询。Solr 使用一个 Collection 或 Core。**Alt+F** 搜索字段路径或类型，点击插入光标处。Schema 不可读时仍可手写查询。
@@ -27,7 +31,7 @@ Windows x64 正式版 `1.0.1` 由 Rust、GPUI 和 D3D11 构建。它复用 [V1 �
   "sort": [{ "created_at": "desc" }]
 }
 ```
-4. 点一行展开服务器原始记录。**表格 / JSON** 切换共用一次响应。JSON 可复制，保留键序与数字原文，会进入系统剪贴板。表格一次显示最多 32 个字段，支持选列、固定、拖宽和横向滚动。**Ctrl+Alt+Home / End** 定位首尾。长字符串在单元格中截短，超出安全范围的整数用文本表示。`≥` 代表仅知命中下界。
+4. 点记录编号或选中后打开「记录详情」。先看字段和值，嵌套内容可以切到原始 JSON。**表格 / JSON** 切换共用一次响应。JSON 可复制，保留键序与数字原文，会进入系统剪贴板。表格一次显示最多 32 个字段，支持选列、固定、拖宽和横向滚动。**Ctrl+Alt+Home / End** 定位首尾。长字符串在单元格中截短，超出安全范围的整数用文本表示。「至少匹配」表示仅知下界。「结果可能不完整」的记录只供查看，请重试后再操作。
 5. 拖动分隔线，双击复位。点连接树或右上角资源信息按钮切换侧栏，宽度小于 1040 逻辑像素时使用字段抽屉。**文件 → 设置**、**F1** 或 **Ctrl+,** 可切换跟随系统、浅色和深色，也可恢复默认分栏。主题和分隔位置随独立原生库保存。
 
 ### 多连接

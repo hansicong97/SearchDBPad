@@ -62,6 +62,9 @@ impl Page {
         }
     }
     fn available(self, s: &Workspace) -> bool {
+        if s.read_revoked && self.uses_session() {
+            return false;
+        }
         match self {
             Resources | Columns => s.live(),
             Documents => s.caps("documentWrite"),
@@ -71,6 +74,12 @@ impl Page {
             Transfer => s.caps("importExport"),
             _ => true,
         }
+    }
+    fn uses_session(self) -> bool {
+        !matches!(self, Library | Records | Backup | Preferences)
+    }
+    fn edits_server_data(self) -> bool {
+        matches!(self, Documents | Indices | Names | Tasks)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,7 +156,8 @@ pub(super) struct Panel {
     target: Entity<InputState>,
     field: Entity<InputState>,
     aux: Entity<InputState>,
-    count: Entity<InputState>,
+    pub(super) count: Entity<InputState>,
+    pub(super) solr_mode: usize,
     filter: Entity<InputState>,
     typed: Entity<InputState>,
     editor: Entity<EditorState>,
@@ -225,6 +235,7 @@ impl Panel {
             field: input("", "", w, cx),
             aux: input("", "", w, cx),
             count: input("", "", w, cx),
+            solr_mode: 0,
             filter,
             typed: input("", "输入上方要求的名称", w, cx),
             editor: cx.new(|cx| {
@@ -335,6 +346,34 @@ impl Drop for Panel {
         if let Some(j) = &self.task {
             j.signal.cancel();
         }
+    }
+}
+
+impl Workspace {
+    pub(super) fn stop_revoked_transfer(&mut self) {
+        if let Some(task) = self.transfer.as_ref().and_then(|p| p.task.as_ref()) {
+            task.signal.cancel();
+        } else {
+            self.transfer = None;
+        }
+    }
+}
+
+impl Workbench {
+    /// Revoke only panels belonging to the failed workspace. The id guard
+    /// in jobs.rs discards delayed completions after the panel disappears.
+    pub(super) fn revoke_data_panel(&mut self, owner: usize) {
+        if self.selected != owner || !self.panel.as_ref().is_some_and(|p| p.page.uses_session()) {
+            return;
+        }
+        if let Some(panel) = self.panel.take()
+            && panel.can_background()
+        {
+            // Let an in-flight file job report its cancellation and clean up.
+            self.spaces[owner].transfer = Some(Box::new(panel));
+            self.spaces[owner].stop_revoked_transfer();
+        }
+        self.sheet = false;
     }
 }
 fn val(e: &Entity<InputState>, cx: &App) -> String {
@@ -476,6 +515,12 @@ impl Workbench {
         if self.keep_edit(Leave::Open(page), w, cx) {
             return;
         }
+        // A background authorization failure has to close data panels. Do
+        // not let a new unsaved management edit start during that interval.
+        if page.edits_server_data() && self.active().running().is_some() {
+            self.panel_error("此连接正在查询，请等待完成或停止后再打开管理。", cx);
+            return;
+        }
         if !page.available(self.active()) {
             self.shelf.note = "连接后才能打开这项功能".into();
             cx.notify();
@@ -537,16 +582,43 @@ impl Workbench {
             }
             Resources => initial = Some(Work::Read(Inspect::Resources)),
             Documents => {
-                initial = Some(Work::Write(if tab.grid.inspected().is_some() {
-                    Action::ReplaceDocument
-                } else {
-                    Action::CreateDocument
-                }))
+                initial = Some(Work::Write(
+                    if tab.current_document().is_some()
+                        || tab.cells.details
+                        || matches!(
+                            tab.state,
+                            Status::Running
+                                | Status::Partial
+                                | Status::Error(_)
+                                | Status::Cancelled
+                        )
+                    {
+                        Action::ReplaceDocument
+                    } else {
+                        Action::CreateDocument
+                    },
+                ))
             }
             Indices => initial = Some(Work::Read(Inspect::Settings)),
             Names => initial = Some(Work::Read(Inspect::Aliases)),
             Tasks => initial = Some(Work::Read(Inspect::Tasks)),
             Transfer => set(&next.count, "10000", w, cx),
+            Preferences if self.sheet => {
+                let threshold = match self.display.solr_count {
+                    None => 10_000,
+                    Some(view::DisplaySettings::EXACT) => {
+                        next.solr_mode = 1;
+                        10_000
+                    }
+                    Some(n) => {
+                        next.solr_mode = 2;
+                        n
+                    }
+                };
+                set(&next.count, threshold.to_string(), w, cx);
+                cx.subscribe(&next.count, |_, _, _: &InputEvent, cx| cx.notify())
+                    .detach();
+            }
             Backup | Preferences => {}
         }
         self.panel = Some(next);

@@ -1,5 +1,25 @@
 use super::*;
 impl Workbench {
+    fn save_count_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(w, cx) || !self.sheet {
+            return;
+        }
+        let Some(panel) = &self.panel else { return };
+        self.display.solr_count = match panel.solr_mode {
+            0 => None,
+            1 => Some(DisplaySettings::EXACT),
+            _ => {
+                let Some(n) = DisplaySettings::threshold(&panel.count.read(cx).value()) else {
+                    panel.count.update(cx, |input, cx| input.focus(w, cx));
+                    return;
+                };
+                Some(n)
+            }
+        };
+        self.store_appearance(cx);
+        self.close_panel(w, cx);
+    }
+
     pub(super) fn settings_sheet(&self, p: Palette, cx: &Context<Self>) -> Div {
         let choice =
             |group: &'static str,
@@ -51,6 +71,15 @@ impl Workbench {
         let section =
             |title: &'static str| row().h(px(43.)).text_color(p.accent).child(bold(title));
         let settings = self.display;
+        let panel = self.panel.as_ref().unwrap();
+        let mode = panel.solr_mode;
+        let invalid =
+            mode == 2 && DisplaySettings::threshold(&panel.count.read(cx).value()).is_none();
+        let explanation = match mode {
+            1 => "尽量统计全部匹配记录。数据量大时，查询可能更慢。",
+            2 => "达到阈值后允许跳过部分计数，实际结果仍可能精确。",
+            _ => "沿用服务器的计数设置。",
+        };
         div()
             .absolute()
             .inset_0()
@@ -63,7 +92,7 @@ impl Workbench {
                 column()
                     .w(px(644.))
                     .max_w(relative(0.95))
-                    .h(px(550.))
+                    .h(px(700.))
                     .max_h(relative(0.94))
                     .rounded(px(16.))
                     .bg(p.raised)
@@ -134,6 +163,26 @@ impl Workbench {
                                         .unwrap_or(1),
                                     |s, i, _, _| s.display.page = [20, 50, 100][i],
                                 )),
+                            )
+                            .child(
+                                column()
+                                    .py(px(12.))
+                                    .gap(px(8.))
+                                    .child(row().flex_wrap().gap(px(6.))
+                                        .child(bold("Solr 匹配总数"))
+                                        .child(spacer())
+                                        .child(choice("solr-count", &["跟随服务端", "优先精确", "允许近似"], mode,
+                                            |s,i,_,_| {
+                                                if let Some(panel) = &mut s.panel { panel.solr_mode = i; }
+                                            })))
+                                    .child(div().text_size(px(12.)).text_color(p.muted).child(explanation))
+                                    .when(mode == 2, |b| b.child(row().gap(px(10.)).flex_wrap()
+                                        .child("精确计数阈值")
+                                        .child(div().w(px(142.)).child(Input::new(&panel.count).aria_label("精确计数阈值")))
+                                        .child(div().text_size(px(12.)).text_color(if invalid {p.danger} else {p.muted})
+                                            .child(if invalid {"请输入 1 至 2147483646 的整数"} else {"1 至 2147483646 的整数"}))))
+                                    .child(div().text_size(px(12.)).text_color(p.muted)
+                                        .child("点击「完成」保存计数设置，仅用于新打开的 Solr 9 浏览标签。"))
                             ),
                     )
                     .child(
@@ -147,6 +196,10 @@ impl Workbench {
                             .child(p.button("defaults").child("恢复默认").on_click(cx.listener(
                                 |s, _, w, cx| {
                                     s.display = DisplaySettings::default();
+                                    if let Some(panel) = &mut s.panel {
+                                        panel.solr_mode = 0;
+                                        panel.count.update(cx, |e,cx| e.set_value("10000",w,cx));
+                                    }
                                     s.theme(0, w, cx)
                                 },
                             )))
@@ -163,18 +216,17 @@ impl Workbench {
                                         p.danger
                                     })
                                     .child(if self.shelf.warning.is_empty() {
-                                        "自动保存到本机"
+                                        "其他设置自动保存"
                                     } else {
                                         "未保存 · 请检查本机配置"
                                     }),
                             )
                             .child(
-                                p.button("finish-settings")
+                                p.primary_button("finish-settings")
                                     .px(px(20.))
-                                    .bg(rgb(0x285dda))
-                                    .text_color(rgb(0xffffff))
                                     .child("完成")
-                                    .on_click(cx.listener(|s, _, w, cx| s.close_panel(w, cx))),
+                                    .when(invalid, |d| d.tab_stop(false).opacity(0.45).cursor_default())
+                                    .on_click(cx.listener(|s, _, w, cx| s.save_count_settings(w, cx))),
                             ),
                     ),
             )

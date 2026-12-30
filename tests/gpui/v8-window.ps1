@@ -1,4 +1,6 @@
 param([ValidatePattern('^[a-z0-9_-]+$')][string]$Theme='light',[int]$Width=1366,[string]$Steps='home',
+      [ValidateSet('normal','solr8','solr-lower','solr-partial','solr-omitted','first-timeout','third-timeout','early','shard-failure','second-denied','queue-denied','panel-denied','second-missing','overflow','empty-stats','missing-source','slow','late-schema','late-mapping')]
+      [string]$Scenario='normal',
       [switch]$IsolatedOutput,[switch]$Empty)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
@@ -14,7 +16,7 @@ function Assert-V8Directory([string]$Path) {
  if((Resolve-Path -LiteralPath $Path).Path -cne $Path){throw 'Unexpected fixture directory'}
 }
 $prior=@{}
-foreach($key in 'LOCALAPPDATA','APPDATA','TEMP','TMP','SDBP_TEST_PATH'){
+foreach($key in 'LOCALAPPDATA','APPDATA','TEMP','TMP','SDBP_TEST_PATH','SDBP_BROWSE_SCENARIO'){
  $prior[$key]=[Environment]::GetEnvironmentVariable($key)
 }
 $app=$mock=$null
@@ -30,6 +32,7 @@ if($IsolatedOutput){
 try {
 Assert-V8Directory $dir
 foreach($key in $prior.Keys){[Environment]::SetEnvironmentVariable($key,$dir)}
+$env:SDBP_BROWSE_SCENARIO=$Scenario
 [IO.File]::WriteAllText("$dir\requests",'')
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -80,6 +83,10 @@ foreach($step in $Steps.Split(';')){
  $xy=([int]($scale*[int]$Matches[2]) -shl 16)+[int]($scale*[int]$Matches[1])
  foreach($m in 512,513,514){[void][V8]::PostMessage($h,$m,[int]($m -eq 513),$xy);Start-Sleep -Milliseconds 55}
  Start-Sleep -Milliseconds 390
+ }elseif($step -match '^move(\d+),(\d+)$'){
+ $xy=([int]($scale*[int]$Matches[2]) -shl 16)+[int]($scale*[int]$Matches[1])
+ [void][V8]::PostMessage($h,512,0,$xy)
+ Start-Sleep -Milliseconds 370
  }elseif($step -match '^([rd])(\d+),(\d+)$'){
  $xy=([int]($scale*[int]$Matches[3]) -shl 16)+[int]($scale*[int]$Matches[2])
  $right=$Matches[1] -eq 'r'
@@ -101,13 +108,39 @@ foreach($step in $Steps.Split(';')){
  }
  [void][V8]::PostMessage($h,514,0,$at)
  Start-Sleep -Milliseconds 300
- }elseif($step -match '^key(13|27|35|36|37|38|39|40|113)$'){
+ }elseif($step -eq 'request-close'){
+ [void][V8]::PostMessage($h,16,0,0)
+ Start-Sleep -Milliseconds 480
+ }elseif($step -match '^key(8|9|13|27|32|35|36|37|38|39|40|113)$'){
  [void][V8]::PostMessage($h,256,[int]$Matches[1],1)
  [void][V8]::PostMessage($h,257,[int]$Matches[1],1)
  Start-Sleep -Milliseconds 260
+ }elseif($step -match '^erase([1-9]|[12][0-9]|30)$'){
+ $count=[int]$Matches[1]
+ foreach($key in @(35)+(@(8)*$count)){
+  [void][V8]::PostMessage($h,256,$key,1)
+  [void][V8]::PostMessage($h,257,$key,1)
+  Start-Sleep -Milliseconds 55
+ }
+ Start-Sleep -Milliseconds 150
  }elseif($step.StartsWith('=')){
  foreach($ch in $step.Substring(1).Replace('{port}',[string]$port).ToCharArray()){[void][V8]::PostMessage($h,258,[int]$ch,1)}
  Start-Sleep -Milliseconds 270
+ }elseif($step -match '^catalog:(es|os|solr)$'){
+  # First connection to this engine in a fresh fixture. Wait for the actual
+  # catalog request, then let the tree paint before clicking a resource.
+  $request=switch($Matches[1]){
+   'es'   {'GET /_cat/indices?format=json&h=index '}
+   'os'   {'GET /products/_cat/indices?format=json&h=index '}
+   'solr' {'GET /solr/admin/cores?action=STATUS&indexInfo=false&wt=json '}
+  }
+  $deadline=[DateTime]::UtcNow.AddSeconds(6)
+  while(!([string](Get-Content -LiteralPath "$dir/requests" -Raw)).Contains($request)){
+   Assert-Window
+   if([DateTime]::UtcNow -ge $deadline){throw "Missing fixture catalog request for $step"}
+   Start-Sleep -Milliseconds 80
+  }
+  Start-Sleep -Milliseconds 650
  }elseif($step -match '^wait(\d+)$'){Start-Sleep -Milliseconds $Matches[1]}
  elseif($step -match '^[a-z0-9-]+$'){
  $bmp=[Drawing.Bitmap]::new($c.r,$c.b)

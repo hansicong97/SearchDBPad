@@ -206,6 +206,12 @@ fn comparison_requires_stable_keys() {
     assert_eq!(diff["排名变化"].as_array().unwrap().len(), 2);
     assert!(a.compare(&sample(vec!["x"], "other")).is_err());
     assert!(a.compare(&sample(vec!["a", "a"], "orders")).unwrap()["移入"].is_null());
+    let mut untracked = b;
+    untracked.relation = "untracked".into();
+    let diff = a.compare(&untracked).unwrap();
+    assert_eq!(diff["A"]["命中"], 10);
+    assert!(diff["B"]["命中"].is_null());
+    assert_eq!(diff["B"]["精度"], "untracked");
 }
 
 #[cfg(windows)]
@@ -361,6 +367,7 @@ fn protected_backup_is_additive_credential_free_bounded_and_reversible() {
         types: false,
         page: 100,
         icons: true,
+        solr_count: Some(10_000),
     };
     a.edit().geometry.left = 295;
     a.edit().theme = Theme::Dark;
@@ -608,6 +615,13 @@ fn history_selection_and_totals_do_not_expand_on_commit() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, late);
     assert_eq!(rows[0].hit_label(), "命中 ≥ 10000");
+    let mut row = rows[0].clone();
+    row.total = Some(0);
+    assert_eq!(row.hit_label(), "总数不确定");
+    row.lower_bound = false;
+    assert_eq!(row.hit_label(), "命中 0");
+    row.total = None;
+    assert!(row.hit_label().is_empty());
     assert_eq!(rows[0].server_ms, Some(3));
     assert_eq!(rows[1].id, not_selected);
     assert_eq!(db.history(&b).next().unwrap().id, other);
@@ -647,6 +661,7 @@ fn appearance_survives_round_trip_and_old_libraries() {
         types: false,
         page: 100,
         icons: true,
+        solr_count: Some(DisplaySettings::EXACT),
     };
     let mut raw = json!(db);
     let read =
@@ -680,4 +695,45 @@ fn appearance_survives_round_trip_and_old_libraries() {
     );
     raw["display"] = json!(null);
     assert_eq!(read(&raw).display, DisplaySettings::default());
+    for invalid in [
+        json!(0),
+        json!(-1),
+        json!("42"),
+        json!(2147483648_u64),
+        json!(1.5),
+    ] {
+        raw["display"] = json!({"page":100, "solr_count":invalid});
+        let d = read(&raw).display;
+        assert_eq!((d.page, d.solr_count), (100, None));
+    }
+}
+
+#[test]
+fn only_verified_solr_nine_browses_inherit_a_valid_count_preference() {
+    for invalid in [
+        "",
+        "0",
+        "+1",
+        "1.0",
+        "12e3",
+        " 12",
+        "2147483647",
+        "2147483648",
+        "-2",
+    ] {
+        assert_eq!(DisplaySettings::threshold(invalid), None);
+    }
+    for valid in [1, 10_000, 2147483646] {
+        let value = DisplaySettings::threshold(&valid.to_string());
+        assert_eq!(value, Some(valid));
+        let d = DisplaySettings {
+            solr_count: value,
+            ..Default::default()
+        };
+        assert_eq!(d.browse_count(true, "9.8.0"), value);
+        for version in ["", "9", "8.11.3", "10.0.0", "unknown"] {
+            assert_eq!(d.browse_count(true, version), None);
+        }
+        assert_eq!(d.browse_count(false, "9.1.2"), None);
+    }
 }

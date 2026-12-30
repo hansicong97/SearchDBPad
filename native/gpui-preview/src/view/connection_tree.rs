@@ -27,6 +27,7 @@ impl Workbench {
         let id = node.key.map(str::to_owned);
         let session = node.session.map(|ws| ws.id);
         let live = node.session.is_some_and(Workspace::live);
+        let revoked = node.session.is_some_and(|ws| ws.read_revoked);
         let current = live && session == Some(self.active().id);
         let menu_key = id.clone();
         let keyboard = id.clone();
@@ -92,14 +93,28 @@ impl Workbench {
             )
             .child(
                 div()
-                    .text_color(if live { p.accent } else { p.muted })
-                    .child(if live { "●" } else { "○" }),
+                    .text_color(if revoked {
+                        p.danger
+                    } else if live {
+                        p.accent
+                    } else {
+                        p.muted
+                    })
+                    .child(if revoked {
+                        "已失效"
+                    } else if live {
+                        "●"
+                    } else {
+                        "○"
+                    }),
             )
             .on_click(cx.listener(move |s, _, w, cx| {
                 if s.confirm.is_some() || s.composing(w, cx) {
                     return;
                 }
-                if current {
+                if revoked && let Some(session) = session {
+                    s.reconnect_session(session, w, cx);
+                } else if current {
                     s.active_mut().collapsed = !s.active().collapsed;
                     cx.notify()
                 } else if let Some(key) = &id {
@@ -164,7 +179,7 @@ impl Workbench {
         }
         for ws in &self.spaces {
             if ws.profile.is_none()
-                && ws.live()
+                && (ws.live() || ws.read_revoked)
                 && let Some(address) = &ws.endpoint_at_connect
             {
                 add(

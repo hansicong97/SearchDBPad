@@ -2,6 +2,8 @@
 //! are distinct. Sorting a header must never submit partially entered filters.
 use searchdbpad_desktop::query;
 use serde_json::{Value, json};
+mod logic;
+pub(crate) use logic::{FilterSet, Logic, fq_lines, simple_fq};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CellFilter {
@@ -197,7 +199,7 @@ impl Clause {
             _ => Ok(raw.into()),
         }
     }
-    fn values(&self) -> Check<(Value, Value)> {
+    pub(crate) fn values(&self) -> Check<(Value, Value)> {
         let key = &self.field;
         if key.is_empty() {
             return Err("请填写要筛选的字段。");
@@ -269,6 +271,16 @@ pub(crate) fn ordered(body: &str, solr: bool, sort: &Sort, page: u64) -> Check<S
 }
 
 pub(crate) fn build(clauses: &[Clause], solr: bool, sort: &Sort, page: u64) -> Check<String> {
+    build_grouped(clauses, solr, sort, page, &Logic::default())
+}
+
+pub(crate) fn build_grouped(
+    clauses: &[Clause],
+    solr: bool,
+    sort: &Sort,
+    page: u64,
+    logic: &Logic,
+) -> Check<String> {
     if clauses.len() > 4 {
         return Err("最多可添加 4 个筛选条件。");
     }
@@ -277,24 +289,32 @@ pub(crate) fn build(clauses: &[Clause], solr: bool, sort: &Sort, page: u64) -> C
     let body = if solr {
         // Keep Solr's existing q and fq syntax. Do not reinterpret those fields as Elasticsearch terms.
         let q = clauses.first().map_or("", |c| c.field.as_str());
-        let fq = clauses.first().map_or("", |c| c.low.as_str());
+        let fq = logic.solr(clauses.first().map_or("", |c| c.low.as_str()))?;
         query::solr(
             if q.is_empty() { "*:*" } else { q },
-            fq,
+            &fq,
             "",
             "0",
             &page.to_string(),
         )
         .map_err(|_| "请检查 Solr 的 q 和 fq。")?
     } else {
-        let mut items = clauses
-            .iter()
-            .map(Clause::elastic)
-            .collect::<Check<Vec<_>>>()?;
-        let predicate = match items.len() {
+        let mut segments = vec![];
+        for group in logic.groups(clauses.len())? {
+            let mut items = clauses[group]
+                .iter()
+                .map(Clause::elastic)
+                .collect::<Check<Vec<_>>>()?;
+            segments.push(if items.len() == 1 {
+                items.pop().unwrap()
+            } else {
+                json!({"bool":{"must":items}})
+            });
+        }
+        let predicate = match segments.len() {
             0 => json!({"match_all":{}}),
-            1 => items.pop().unwrap(),
-            _ => json!({"bool":{"must":items}}),
+            1 => segments.pop().unwrap(),
+            _ => json!({"bool":{"should":segments,"minimum_should_match":1}}),
         };
         query::pretty(&json!({"query":predicate}))
     };
@@ -311,6 +331,164 @@ mod tests {
             op,
             low: low.into(),
             high: high.into(),
+        }
+    }
+
+    #[test]
+    fn a_late_mapping_and_ineffective_solr_whitespace_are_not_user_edits() {
+        let mut form = FilterSet::default();
+        form.clauses
+            .push(clause("status", Kind::Unknown, Equal, "failed", ""));
+        let mut mapped = form.clone();
+        mapped.clauses[0].kind = Kind::Keyword;
+        assert!(form.same_input(&mapped, false));
+        mapped.clauses[0].low = "FAILED".into();
+        assert!(!form.same_input(&mapped, false));
+        mapped = form.clone();
+        mapped.clauses[0].op = NotEqual;
+        assert!(!form.same_input(&mapped, false));
+        let mut solr = FilterSet::default();
+        solr.clauses
+            .push(clause("*:*", Kind::Unknown, Equal, " \n ", ""));
+        assert!(solr.same_input(&FilterSet::default(), true));
+        solr.clauses[0].low = "status:failed\nchannel:app".into();
+        let mut next = solr.clone();
+        next.clauses[0].field.clear();
+        next.clauses[0].low = "  status:failed \r\n \nchannel:app\n".into();
+        assert!(solr.same_input(&next, true));
+        next.logic.set(1, 2, true);
+        assert!(!solr.same_input(&next, true));
+        next.logic = Logic::default();
+        next.clauses[0].low = "channel:app\nstatus:failed".into();
+        assert!(!solr.same_input(&next, true));
+    }
+
+    #[test]
+    fn all_fourteen_join_patterns_apply_and_before_or_on_both_protocols() {
+        let mut cases = 0;
+        for n in 2..=4 {
+            let rows: Vec<_> = (0..n)
+                .map(|i| clause(&format!("k{i}"), Kind::Keyword, Equal, "yes", ""))
+                .collect();
+            for bits in 0..(1 << (n - 1)) {
+                let mut logic = Logic::default();
+                let mut expected = vec![vec!["k0:yes".to_owned()]];
+                for i in 1..n {
+                    let or = bits & (1 << (i - 1)) != 0;
+                    logic.set(i, n, or);
+                    if or {
+                        expected.push(vec![]);
+                    }
+                    expected.last_mut().unwrap().push(format!("k{i}:yes"));
+                }
+                let body = query::body(
+                    &build_grouped(&rows, false, &Sort::default(), 20, &logic).unwrap(),
+                )
+                .unwrap();
+                let q = &body["query"];
+                let segments = if bits == 0 {
+                    vec![q.clone()]
+                } else {
+                    assert_eq!(q["bool"]["minimum_should_match"], 1);
+                    q["bool"]["should"].as_array().unwrap().clone()
+                };
+                assert_eq!(segments.len(), expected.len());
+                let mut index = 0;
+                for (segment, group) in segments.iter().zip(&expected) {
+                    let items = if group.len() == 1 {
+                        vec![segment.clone()]
+                    } else {
+                        segment["bool"]["must"].as_array().unwrap().clone()
+                    };
+                    assert_eq!(items.len(), group.len());
+                    for item in items {
+                        assert_eq!(item, json!({"term":{(format!("k{index}")):"yes"}}));
+                        index += 1;
+                    }
+                }
+                let lines = expected.iter().flatten().cloned().collect::<Vec<_>>();
+                let solr = clause("status:paid", Kind::Unknown, Equal, &lines.join("\n"), "");
+                let body = query::body(
+                    &build_grouped(&[solr], true, &Sort::default(), 20, &logic).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["q"], "status:paid");
+                if bits == 0 {
+                    assert_eq!(body["fq"], json!(lines));
+                } else {
+                    let groups = expected
+                        .iter()
+                        .map(|g| {
+                            if g.len() > 1 {
+                                format!("({})", g.join(" AND "))
+                            } else {
+                                g[0].clone()
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(body["fq"], json!([groups.join(" OR ")]));
+                }
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 14);
+    }
+
+    #[test]
+    fn relationships_follow_their_own_row_and_never_skip_incomplete_operands() {
+        let mut f = FilterSet {
+            clauses: vec![
+                clause("status", Kind::Keyword, Equal, "failed", ""),
+                clause("channel", Kind::Keyword, Equal, "app", ""),
+                clause("amount", Kind::Number, Greater, "368", ""),
+            ],
+            ..Default::default()
+        };
+        f.logic.set(1, 3, true);
+        assert_eq!(
+            f.summary(false),
+            "status = failed 或 (channel = app 且 amount > 368)"
+        );
+        let mut blank = f.clauses.clone();
+        blank[2].low.clear();
+        assert!(build_grouped(&blank, false, &f.order, 20, &f.logic).is_err());
+        f.logic.append();
+        f.logic.set(3, 4, true);
+        let mut middle = f.logic.clone();
+        middle.remove(1);
+        assert!(!middle.is_or(1) && middle.is_or(2));
+        f.logic.remove(0);
+        assert_eq!(middle, f.logic);
+        f.logic.remove(2);
+        assert!(!f.logic.has_or());
+        let mut hidden = FilterSet::default();
+        hidden
+            .clauses
+            .push(clause("api_token", Kind::Keyword, Equal, "private", ""));
+        assert!(!hidden.summary(false).contains("private"));
+    }
+
+    #[test]
+    fn solr_native_fq_is_preserved_and_invalid_or_edits_are_blocked() {
+        let mut logic = Logic::default();
+        let complex = "a:1\nprice:[1 TO 10]";
+        assert_eq!(logic.solr(complex).unwrap(), complex);
+        logic.set(1, 2, true);
+        assert_eq!(
+            logic.solr("status:failed\n\nchannel:app").unwrap(),
+            "status:failed OR channel:app"
+        );
+        for bad in [
+            complex,
+            "a:1",
+            "a:1\nb:2\nc:3",
+            "a:1\n{!x}b:2",
+            "a:1\nb:AND",
+            "a:1\n_query_:bad",
+            "a:1\nb:*",
+            "a:1\nb:x OR c:y",
+        ] {
+            assert!(logic.solr(bad).is_err());
         }
     }
 
@@ -452,5 +630,20 @@ mod tests {
         );
         assert!(in_zone("2026-02-29 12:00:00", &east).is_err());
         assert!(in_zone("2026-12-25 25:00:00", &east).is_err());
+    }
+
+    #[test]
+    fn a_gap_or_fold_needs_an_explicit_offset_before_filtering() {
+        // Use a fixed rule so this does not depend on the machine's own zone.
+        let zone = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0/2,M11.1.0/2").unwrap();
+        assert!(in_zone("2026-03-08 02:30:00", &zone).is_err());
+        assert!(in_zone("2026-11-01 01:30:00", &zone).is_err());
+        for (input, utc) in [
+            ("2026-03-08 03:30:00", "2026-03-08T07:30:00Z"),
+            ("2026-11-01T01:30:00-04:00", "2026-11-01T05:30:00Z"),
+            ("2026-11-01T01:30:00-05:00", "2026-11-01T06:30:00Z"),
+        ] {
+            assert_eq!(in_zone(input, &zone).unwrap().to_string(), utc);
+        }
     }
 }

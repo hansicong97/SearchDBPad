@@ -372,13 +372,17 @@ impl Workbench {
         if tab.state != Status::Success {
             return None;
         }
-        let mut s = Sample::from_response(
+        let mut s = Sample::from_response_ids(
             tab.target.clone(),
             tab.editor.read(cx).value().to_string(),
             tab.grid.payload(),
             self.active().engine == 2,
+            |i, _| tab.grid.stable_id(i),
         );
         s.at = tab.sample_time.clone()?;
+        if tab.grid.facts.untracked {
+            s.relation = "untracked".into();
+        }
         Some(s)
     }
     pub(super) fn show_comparison(&mut self, cx: &mut Context<Self>) {
@@ -464,12 +468,17 @@ impl Workbench {
         }
     }
     pub(in crate::studio) fn resize_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Ok(size) = val(&self.panel().count, cx).parse::<u64>() else {
+        let Some(size) = val(&self.panel().count, cx)
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=10000).contains(n))
+        else {
             self.panel_error("输入 1 至 10,000 的每页条数", cx);
             return;
         };
-        if !self.can_run() {
-            self.panel_error("请先选择目标并等待当前查询结束", cx);
+        if !self.can_run() || self.tab().state != Status::Success || !self.tab().grid.page.ordinary
+        {
+            self.panel_error("请先取得完整、可分页的查询结果。", cx);
             return;
         }
         self.close_panel(w, cx);
@@ -484,14 +493,30 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_run() || self.composing(w, cx) || self.panel.is_some() {
+        if !self.can_run()
+            || self.composing(w, cx)
+            || self.panel.is_some()
+            || self.tab().state != Status::Success
+            || !self.tab().grid.page.ordinary
+            || (by < 0 && !self.tab().grid.page.previous)
+            || (by > 0 && !self.tab().grid.page.next)
+            || size.is_some_and(|n| !(1..=10_000).contains(&n))
+        {
             return;
         }
-        let text = self.tab().editor.read(cx).value();
+        let text = if let Some(b) = &self.tab().browse {
+            let Some(body) = b.submitted.clone() else {
+                return;
+            };
+            body
+        } else {
+            self.tab().editor.read(cx).value()
+        };
         match query::page(&text, self.active().engine == 2, by, size) {
             Ok(next) => {
-                if let (Some(b), Some(size)) = (&mut self.tab_mut().browse, size) {
-                    b.page = size;
+                if let Some(b) = &self.tab().browse {
+                    self.page_browse(next, size.unwrap_or(b.page), w, cx);
+                    return;
                 }
                 let from_form = self.tab().is_generated(cx);
                 self.tab()

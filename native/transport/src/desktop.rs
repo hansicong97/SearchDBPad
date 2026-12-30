@@ -428,6 +428,9 @@ impl Server {
     pub(crate) fn es6(&self) -> bool {
         self.access.major == 6 && self.metadata.engine_type() == Engine::Elasticsearch
     }
+    pub(crate) fn supports_count_preference(&self) -> bool {
+        self.access.desktop && self.solr() && self.access.major == 9
+    }
     fn modern(&self) -> bool {
         self.metadata.engine_type() == Engine::OpenSearch
             || (self.access.major, self.access.minor) >= (7, 8)

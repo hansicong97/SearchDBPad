@@ -373,7 +373,7 @@ impl QueryTab {
             .bg(p.raised)
             .child(grip)
             .child(head)
-            .when(d.editing, |b| {
+            .when(d.editing || saved && !d.original, |b| {
                 b.child(
                     div()
                         .px(px(12.))
@@ -382,7 +382,7 @@ impl QueryTab {
                         .text_size(px(12.))
                         .truncate()
                         .child(format!(
-                            "原值    {}",
+                            "本次查询原值    {}",
                             self.cell_source().map_or_else(
                                 || "缺失".into(),
                                 |v| if let Some(t) = v.as_str() {

@@ -1,25 +1,58 @@
 mod controls;
 use super::*;
-use crate::filters::{self, CellFilter, Clause, Kind, Op, Sort};
+use crate::filters::{self, CellFilter, Clause, FilterSet, Kind, Logic, Op, Sort};
+use gpui_component::input::{Textarea, TextareaState};
 
 struct Condition {
     solr: bool,
     field: Entity<InputState>,
     low: Entity<InputState>,
+    fq: Option<Entity<TextareaState>>,
     high: Entity<InputState>,
     op: Option<Op>,
 }
 pub(crate) struct Browse {
     pub(super) visible: bool,
     pub(crate) page: u64,
+    pub(crate) min_exact_count: Option<u32>,
     pub(crate) first_page: Option<FirstPage>,
     rows: Vec<Condition>,
     editing: Option<EntityId>,
     sort: Entity<InputState>,
     desc: bool,
-    pub(crate) order: Sort,
-    applied: Vec<Clause>,
+    logic: Logic,
+    pub(crate) applied: FilterSet,
+    pub(crate) submitted: Option<SharedString>,
+    pub(super) offset: u64,
+    pub(super) last: Option<LastRead>,
     pub(super) error: String,
+    revoked_draft: Option<bool>,
+}
+
+// Keep only the successful request and its label, never another response.
+#[derive(Clone)]
+pub(super) struct LastRead {
+    connection: String,
+    target: String,
+    pub(super) form: FilterSet,
+    pub(super) body: SharedString,
+    pub(super) page: u64,
+    pub(super) label: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrowseEdit {
+    Apply,
+    Header,
+    Page,
+    Clear,
+    Restore { refill: bool },
+}
+
+pub(crate) struct Submission {
+    form: FilterSet,
+    page: u64,
+    edit: BrowseEdit,
 }
 
 fn edit(hint: &'static str, w: &mut Window, cx: &mut Context<Workbench>) -> Entity<InputState> {
@@ -98,9 +131,27 @@ impl Condition {
             }
         })
         .detach();
+        let fq = solr.then(|| {
+            let field = cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 4)
+                    .placeholder("如 status:failed，每行一个条件")
+            });
+            cx.subscribe(&field, |s, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(b) = &mut s.tab_mut().browse
+                {
+                    b.error.clear();
+                    cx.notify();
+                }
+            })
+            .detach();
+            field
+        });
         Self {
             solr,
             field,
+            fq,
             low: edit(if solr { "如 status:failed" } else { "值" }, w, cx),
             high: edit("最大值", w, cx),
             op: None,
@@ -119,7 +170,9 @@ impl Condition {
             field,
             kind,
             op,
-            low: if op == Op::Exists {
+            low: if let Some(fq) = &self.fq {
+                fq.read(cx).value().to_string()
+            } else if op == Op::Exists {
                 String::new()
             } else {
                 self.low.read(cx).value().to_string()
@@ -153,43 +206,185 @@ impl Condition {
 }
 
 impl Browse {
-    pub(super) fn new(page: u64, solr: bool, w: &mut Window, cx: &mut Context<Workbench>) -> Self {
+    pub(crate) fn record_request(&mut self, body: SharedString, solr: bool) {
+        self.offset = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v[if solr { "start" } else { "from" }].as_u64())
+            .unwrap_or_default();
+        self.submitted = Some(body);
+    }
+    pub(crate) fn reject(&mut self, message: String) {
+        self.visible = true;
+        self.error = message;
+    }
+    pub(crate) fn commit(
+        &mut self,
+        change: Submission,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        if change.edit == BrowseEdit::Header && self.sort(cx) == self.applied.order {
+            self.sync_sort(&change.form.order, w, cx);
+        }
+        let refill = matches!(
+            change.edit,
+            BrowseEdit::Clear | BrowseEdit::Restore { refill: true }
+        );
+        self.page = change.page;
+        self.applied = change.form;
+        if refill {
+            self.fill_draft(w, cx);
+        }
+        if change.edit == BrowseEdit::Apply {
+            // Keep the actual operator even if a slow field lookup changes
+            // the inferred default after this submission.
+            for (row, clause) in self.rows.iter_mut().zip(&self.applied.clauses) {
+                row.op = Some(clause.op);
+            }
+            self.error.clear();
+        }
+    }
+    pub(super) fn new(
+        page: u64,
+        solr: bool,
+        min_exact_count: Option<u32>,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) -> Self {
         Self {
             page,
+            min_exact_count,
             first_page: None,
             visible: false,
             rows: vec![Condition::new(solr, w, cx)],
             editing: None,
             sort: edit("排序字段", w, cx),
             desc: true,
-            order: Sort::default(),
-            applied: vec![],
+            logic: Logic::default(),
+            applied: FilterSet::default(),
+            submitted: None,
+            offset: 0,
+            last: None,
             error: String::new(),
+            revoked_draft: None,
         }
     }
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.sort.read(cx).is_composing()
             || self.rows.iter().any(|r| {
-                [&r.field, &r.low, &r.high]
-                    .iter()
-                    .any(|e| e.read(cx).is_composing())
+                r.fq.as_ref().is_some_and(|f| f.read(cx).is_composing())
+                    || [&r.field, &r.low, &r.high]
+                        .iter()
+                        .any(|e| e.read(cx).is_composing())
             })
     }
-    fn draft(&self, tab: &QueryTab, cx: &App) -> Vec<Clause> {
+    pub(super) fn draft(&self, tab: &QueryTab, cx: &App) -> FilterSet {
         let mut clauses: Vec<_> = self.rows.iter().map(|r| r.clause(tab, cx)).collect();
         if clauses.len() == 1 && clauses[0].empty() {
             clauses.clear();
         }
-        clauses
+        FilterSet {
+            clauses,
+            logic: self.logic.clone(),
+            order: self.sort(cx),
+        }
     }
     fn sort(&self, cx: &App) -> Sort {
-        Sort {
-            key: self.sort.read(cx).value().trim().to_owned(),
-            desc: self.desc,
+        let key = self.sort.read(cx).value().trim().to_owned();
+        if key.is_empty() {
+            Sort::default()
+        } else {
+            Sort {
+                key,
+                desc: self.desc,
+            }
         }
     }
     pub(crate) fn dirty(&self, tab: &QueryTab, cx: &App) -> bool {
-        self.sort(cx) != self.order || self.draft(tab, cx) != self.applied
+        self.revoked_draft.unwrap_or_else(|| {
+            !self
+                .draft(tab, cx)
+                .same_input(&self.applied, self.rows[0].solr)
+        })
+    }
+
+    fn fill_draft(&mut self, w: &mut Window, cx: &mut Context<Workbench>) {
+        let solr = self.rows[0].solr;
+        let form = &self.applied;
+        self.rows.clear();
+        for clause in &form.clauses {
+            let mut r = Condition::new(solr, w, cx);
+            r.fill(&clause.field, Some(clause.op), &clause.low, w, cx);
+            r.high
+                .update(cx, |e, cx| e.set_value(clause.high.clone(), w, cx));
+            if let Some(fq) = &r.fq {
+                fq.update(cx, |e, cx| e.set_value(clause.low.clone(), w, cx));
+            }
+            self.rows.push(r);
+        }
+        if self.rows.is_empty() {
+            self.rows.push(Condition::new(solr, w, cx));
+        }
+        self.logic = form.logic.clone();
+        self.editing = None;
+        self.error.clear();
+        self.sync_sort(&self.applied.order.clone(), w, cx);
+    }
+
+    pub(crate) fn remember(&mut self, grid: &grid::Grid) {
+        let Some(body) = &self.submitted else { return };
+        let payload = grid.payload();
+        self.last = Some(LastRead {
+            connection: payload["connectionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            target: payload["resourceName"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            form: self.applied.clone(),
+            body: body.clone(),
+            page: self.page,
+            label: format!(
+                "{}  ·  第 {} 页  ·  每页 {} 条  ·  {}",
+                self.applied.summary(grid.solr),
+                grid.page.offset / self.page.max(1) + 1,
+                self.page,
+                grid.count_label()
+            ),
+        });
+    }
+
+    pub(super) fn previous(&self, connection: &Value, target: &str) -> Option<&LastRead> {
+        self.last.as_ref().filter(|last| {
+            connection["connectionId"] == last.connection
+                && target == last.target
+                && self
+                    .submitted
+                    .as_ref()
+                    .is_some_and(|body| *body != last.body)
+        })
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.revoked_draft = None;
+        self.offset = 0;
+        self.visible = false;
+        self.error.clear();
+        self.first_page = None;
+        self.last = None;
+        self.submitted = None;
+        self.applied = FilterSet::default();
+    }
+    pub(crate) fn revoke(&mut self, dirty: bool, w: &mut Window, cx: &mut Context<Workbench>) {
+        self.forget();
+        // Erasing the submitted form must neither invent a change nor lose
+        // a real pending clear. Keep genuine drafts behind the access gate.
+        if !dirty {
+            self.fill_draft(w, cx);
+        }
+        self.revoked_draft = Some(dirty);
     }
     fn sync_sort(&mut self, order: &Sort, w: &mut Window, cx: &mut App) {
         self.sort
@@ -226,6 +421,127 @@ fn field_row<T: Eq>(rows: impl Iterator<Item = (T, bool)>, editing: Option<T>) -
 }
 
 impl Workbench {
+    fn submit_browse(
+        &mut self,
+        form: FilterSet,
+        body: SharedString,
+        page: u64,
+        edit: BrowseEdit,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_run()
+            || self.composing(w, cx)
+            || self.panel.is_some()
+            || self.tab().browse.is_none()
+        {
+            return;
+        }
+        self.submit_query(
+            self.selected,
+            self.active().current,
+            body,
+            Some(Submission { form, page, edit }),
+            w,
+            cx,
+        );
+    }
+
+    pub(crate) fn page_browse(
+        &mut self,
+        body: String,
+        page: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(b) = &self.tab().browse {
+            self.submit_browse(
+                b.applied.clone(),
+                body.into(),
+                page,
+                BrowseEdit::Page,
+                w,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn undo_filters(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(w, cx) || self.confirm.is_some() {
+            return;
+        }
+        if let Some(b) = &mut self.tab_mut().browse {
+            b.fill_draft(w, cx);
+            b.rows[0].field.update(cx, |e, cx| e.focus(w, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_filters(
+        &mut self,
+        confirmed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composing(w, cx) || self.panel.is_some() {
+            return;
+        }
+        if confirmed {
+            if self.confirm != Some(Close::Reset(self.tab().id)) {
+                return;
+            }
+            self.keep_open(w, cx);
+        }
+        if !self.can_run() {
+            return;
+        }
+        let Some(b) = &self.tab().browse else { return };
+        if !confirmed && b.dirty(self.tab(), cx) {
+            self.ask_close(Close::Reset(self.tab().id), w, cx);
+            return;
+        }
+        if let Ok(body) = filters::build(&[], self.active().engine == 2, &Sort::default(), b.page) {
+            self.submit_browse(
+                FilterSet::default(),
+                body.into(),
+                b.page,
+                BrowseEdit::Clear,
+                w,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn restore_success(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.tab().state, Status::Error(_) | Status::Cancelled) {
+            return;
+        }
+        let Some(b) = &self.tab().browse else { return };
+        let Some(last) = b
+            .previous(&self.active().connection, &self.tab().target)
+            .cloned()
+        else {
+            return;
+        };
+        let edit = BrowseEdit::Restore {
+            refill: !b.dirty(self.tab(), cx),
+        };
+        self.submit_browse(last.form, last.body, last.page, edit, w, cx);
+    }
+
+    pub(crate) fn edit_conditions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.composing(w, cx) || self.confirm.is_some() || self.tab().blocked() {
+            return;
+        }
+        if let Some(b) = &mut self.tab_mut().browse {
+            b.visible = true;
+            b.rows[0].field.update(cx, |e, cx| e.focus(w, cx));
+        } else {
+            self.tab().editor.update(cx, |e, cx| e.focus(w, cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let ws = self.active_mut();
         let connection = ws.connection_id();
@@ -253,7 +569,7 @@ impl Workbench {
     }
 
     pub(super) fn filter_field(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) {
+        if self.composing(w, cx) || self.tab().blocked() || self.confirm.is_some() {
             return;
         }
         let Some(b) = &self.tab().browse else {
@@ -276,6 +592,9 @@ impl Workbench {
     }
 
     fn choose_field(&mut self, index: usize, name: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().blocked() || self.confirm.is_some() {
+            return;
+        }
         let kind = self.tab().kind(name);
         if let Some(b) = &mut self.tab_mut().browse
             && let Some(row) = b.rows.get_mut(index)
@@ -286,7 +605,9 @@ impl Workbench {
             if row.field.read(cx).value() != name {
                 row.fill(name, None, "", w, cx);
             }
-            if matches!(kind, Kind::Date | Kind::Unsupported) {
+            if let Some(fq) = &row.fq {
+                fq.update(cx, |e, cx| e.focus(w, cx));
+            } else if matches!(kind, Kind::Date | Kind::Unsupported) {
                 row.field.update(cx, |e, cx| e.focus(w, cx));
             } else {
                 row.low.update(cx, |e, cx| e.focus(w, cx));
@@ -309,26 +630,51 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let clauses = b.draft(self.tab(), cx);
-        let sort = b.sort(cx);
-        let built = if !sort.key.is_empty() && !self.tab().kind(&sort.key).sortable(&sort.key) {
+        let draft = b.draft(self.tab(), cx);
+        let sort = &draft.order;
+        let solr = self.active().engine == 2;
+        if !solr {
+            for (i, c) in draft.clauses.iter().enumerate() {
+                if let Err(err) = c.values() {
+                    let row = &b.rows[i];
+                    let focus = if c.field.is_empty()
+                        || c.kind == Kind::Date
+                        || !c.kind.operations().contains(&c.op)
+                    {
+                        &row.field
+                    } else if c.op == Op::Between
+                        && !c.low.is_empty()
+                        && (c.high.is_empty() || err.contains("起始"))
+                    {
+                        &row.high
+                    } else {
+                        &row.low
+                    };
+                    focus.update(cx, |e, cx| e.focus(w, cx));
+                    let b = self.tab_mut().browse.as_mut().unwrap();
+                    b.visible = true;
+                    b.error = format!("第 {} 条 · {err}", i + 1);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let invalid_sort = !sort.key.is_empty() && !self.tab().kind(&sort.key).sortable(&sort.key);
+        let built = if invalid_sort {
+            b.sort.update(cx, |e, cx| e.focus(w, cx));
             Err("该字段不支持排序，请选择其他字段。")
         } else {
-            filters::build(&clauses, self.active().engine == 2, &sort, b.page)
+            filters::build_grouped(&draft.clauses, solr, sort, b.page, &draft.logic)
         };
-        let b = self.tab_mut().browse.as_mut().unwrap();
         match built {
             Ok(body) => {
-                b.error.clear();
-                b.order = sort;
-                b.applied = clauses;
-                self.shelf.note.clear();
-                self.tab()
-                    .editor
-                    .update(cx, |e, cx| e.set_value(body, w, cx));
-                self.run(w, cx)
+                self.submit_browse(draft, body.into(), b.page, BrowseEdit::Apply, w, cx);
             }
             Err(err) => {
+                let b = self.tab_mut().browse.as_mut().unwrap();
+                if !invalid_sort && let Some(fq) = &b.rows[0].fq {
+                    fq.update(cx, |e, cx| e.focus(w, cx));
+                }
                 b.error = err.into();
                 b.visible = true;
                 cx.notify();
@@ -343,25 +689,21 @@ impl Workbench {
         let Some(b) = &self.tab().browse else {
             return;
         };
-        let Ok(body) = filters::ordered(
-            &self.tab().editor.read(cx).value(),
-            self.active().engine == 2,
-            &order,
-            b.page,
-        ) else {
+        let Some(submitted) = b.submitted.as_ref() else {
+            return;
+        };
+        if self.tab().state != Status::Success {
+            return;
+        }
+        let Ok(body) = filters::ordered(submitted, self.active().engine == 2, &order, b.page)
+        else {
             self.shelf.note = "当前请求无法排序。".into();
             cx.notify();
             return;
         };
-        let b = self.tab_mut().browse.as_mut().unwrap();
-        if b.sort(cx) == b.order {
-            b.sync_sort(&order, w, cx);
-        }
-        b.order = order;
-        self.tab()
-            .editor
-            .update(cx, |e, cx| e.set_value(body, w, cx));
-        self.run(w, cx)
+        let mut form = b.applied.clone();
+        form.order = order;
+        self.submit_browse(form, body.into(), b.page, BrowseEdit::Header, w, cx);
     }
 
     pub(crate) fn filter_cell(
@@ -376,6 +718,9 @@ impl Workbench {
         let Some(b) = &self.tab().browse else {
             return;
         };
+        if self.tab().state != Status::Success || self.active().engine == 2 {
+            return;
+        }
         if action != CellFilter::Append && b.dirty(self.tab(), cx) {
             self.choices(
                 anchor,
@@ -402,7 +747,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let add = action == CellFilter::Append;
-        if self.composing(w, cx) || (!add && !self.can_run()) {
+        if self.composing(w, cx)
+            || (!add && !self.can_run())
+            || self.tab().state != Status::Success
+            || self.active().engine == 2
+        {
             return;
         }
         let tab = self.tab();
@@ -431,10 +780,12 @@ impl Workbench {
         let b = self.tab_mut().browse.as_mut().unwrap();
         if !add {
             b.rows.truncate(1);
-            b.sync_sort(&b.order.clone(), w, cx);
+            b.logic = Logic::default();
+            b.sync_sort(&b.applied.order.clone(), w, cx);
         }
         if at == b.rows.len() {
             b.rows.push(Condition::new(false, w, cx));
+            b.logic.append();
         }
         b.rows[at].fill(key, Some(op), value, w, cx);
         b.editing = add.then(|| b.rows[at].field.entity_id());

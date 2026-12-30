@@ -4,8 +4,9 @@ mod connection_tree;
 mod profile_actions;
 pub(crate) use searchdbpad_desktop::store::DisplaySettings;
 mod desk;
+mod feedback;
 mod filter_bar;
-pub(crate) use filter_bar::Browse;
+pub(crate) use filter_bar::{Browse, Submission};
 mod cell_dock;
 mod dates;
 pub(crate) use cell_dock::CellDock;
@@ -104,7 +105,7 @@ impl Layout {
     }
 }
 
-fn full_name(name: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub(crate) fn full_name(name: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |w, cx| Tooltip::new(name.clone()).max_w(px(520.)).build(w, cx)
 }
 fn row() -> Div {
@@ -205,16 +206,18 @@ impl Workbench {
                 let key = space.profile.clone();
                 let selected = id == self.active().id;
                 let transfer = space.tray_label();
-                let label = if let Some(task) = transfer.as_deref() {
+                let label = if space.read_revoked {
+                    transfer.map_or_else(|| "已失效".to_owned(), |task| format!("已失效 · {task}"))
+                } else if let Some(task) = transfer {
                     task
                 } else if !space.error.is_empty() {
-                    "连接失败"
+                    "连接失败".into()
                 } else if space.handshake.is_some() {
-                    "连接中…"
+                    "连接中…".into()
                 } else if space.host.is_empty() {
-                    "未连接"
+                    "未连接".into()
                 } else {
-                    space.host.as_str()
+                    space.host.clone()
                 };
                 row()
                     .id(("connection", id))
@@ -241,8 +244,10 @@ impl Workbench {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.))
-                            .when(!space.error.is_empty(), |b| b.text_color(p.danger))
-                            .child(label.to_owned()),
+                            .when(space.read_revoked || !space.error.is_empty(), |b| {
+                                b.text_color(p.danger)
+                            })
+                            .child(label),
                     )
                     .when(space.running().is_some(), |b| {
                         b.child(
@@ -358,7 +363,8 @@ impl Workbench {
         let small = true;
         let busy = self.tab().pending.is_some();
         let other = self.running().filter(|&id| id != self.tab().id);
-        let enabled = self.can_run() || busy || other.is_some();
+        let stopping = self.tab().stopping();
+        let enabled = self.can_run() || busy && !stopping || other.is_some();
         row().child(
             row()
                 .id("run")
@@ -390,7 +396,19 @@ impl Workbench {
                 .when_some(other, |b, id| b.child(format!("查询 {id} 运行中 ↗")))
                 .when(other.is_none(), |b| {
                     b.child(if busy { I::Square } else { I::Play })
-                        .child(if busy { "停止" } else { "运行" })
+                        .child(if busy {
+                            if stopping {
+                                "正在停止…"
+                            } else {
+                                "停止"
+                            }
+                        } else if self.tab().state == Status::Cancelled {
+                            "重新查询"
+                        } else if self.tab().state == Status::Partial {
+                            "重试"
+                        } else {
+                            "运行"
+                        })
                         .when(!small, |b| {
                             b.child(div().text_size(px(11.)).opacity(0.85).child(if busy {
                                 "Esc"
@@ -696,6 +714,31 @@ impl Workbench {
                         .on_click(cx.listener(|s, _, w, cx| s.confirm_close(w, cx))),
                 );
         }
+        if let Some(Close::Reset(_)) = self.confirm {
+            return bar
+                .px(px(8.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(p.danger)
+                        .text_size(px(12.))
+                        .child("清除全部条件和排序？未应用的修改将丢失。"),
+                )
+                .child(
+                    p.button("keep-filter")
+                        .track_focus(&self.keep_focus)
+                        .child("保留修改")
+                        .on_click(cx.listener(|s, _, w, cx| s.keep_open(w, cx))),
+                )
+                .child(
+                    p.button("clear-filter")
+                        .text_color(p.danger)
+                        .child("清除并查询")
+                        .on_click(cx.listener(|s, _, w, cx| s.clear_filters(true, w, cx))),
+                );
+        }
         let width = width - if self.active().hide_left { 36. } else { 0. };
         let bar = bar.when(self.home_open, |b| b.child(self.home_tab(p, cx)));
         let width = width - if self.home_open { 105. } else { 0. };
@@ -818,7 +861,7 @@ impl Workbench {
             .min_h_0()
             .overflow_hidden()
             .bg(p.raised);
-        if self.tab().state == Status::Success {
+        if matches!(self.tab().state, Status::Success | Status::Partial) {
             result = result.child(self.tab().grid.render(
                 cx,
                 p,
@@ -828,34 +871,7 @@ impl Workbench {
                 self.mono,
             ))
         } else {
-            let msg = match &self.tab().state {
-                Status::Running => "正在查询…",
-                Status::Error(v) => v,
-                Status::Cancelled => "查询已停止，按 Ctrl+Enter 重新运行",
-                _ if self.confirm == Some(Close::Connection) => {
-                    "关闭此连接会丢弃全部查询，按 Esc 保留"
-                }
-                _ if self.confirm.is_some() => "请确认是否关闭查询，按 Esc 保留",
-                _ if self.running().is_some() => "同一连接一次运行一个查询，当前页可继续编辑",
-                _ if self.active().form => "连接搜索引擎后，在左侧选择查询目标",
-                _ if self.tab().target.is_empty() => "在左侧选择查询目标",
-                _ => "按 Ctrl+Enter 运行查询",
-            };
-            result = result.child(
-                column()
-                    .size_full()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(20.))
-                    .text_color(if matches!(self.tab().state, Status::Error(_)) {
-                        p.danger
-                    } else {
-                        p.muted
-                    })
-                    .child(div().text_size(px(24.)).child(I::SquareTerminal))
-                    .child(msg.to_owned()),
-            );
+            result = result.child(self.query_feedback(p, width, cx));
         }
         if self.tab().browse.is_some() {
             return column()
@@ -864,6 +880,7 @@ impl Workbench {
                 .h_full()
                 .child(self.tab_bar(width, p, cx))
                 .child(bar)
+                .children(self.source_bar(p, width, cx))
                 .children(self.filters(p, width, cx))
                 .child(result);
         }
@@ -878,6 +895,8 @@ impl Workbench {
                     .bg(p.raised)
                     .child(self.tab_bar(width, p, cx))
                     .child(bar)
+                    .when_some(self.tab().preview_count,|d,n|d.child(div().px(px(9.)).text_size(px(12.)).text_color(p.muted)
+                        .child(format!("浏览请求含 minExactCount = {n}。单独运行此查询时，计数跟随服务端。"))))
                     .child(
                         div()
                             .font_family(self.mono)
@@ -1006,6 +1025,14 @@ impl Workbench {
             w.prevent_default();
             return;
         }
+        if let Some(Close::Reset(_)) = self.confirm {
+            if key.key == "escape" || key.key == "enter" && self.keep_focus.is_focused(w) {
+                self.keep_open(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         if self.cell_key(ev, w, cx) || self.grid_key(ev, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
@@ -1057,6 +1084,8 @@ impl Workbench {
                     self.stop_handshake(cx)
                 } else if self.tab().pending.is_some() {
                     self.stop(w, cx)
+                } else if self.tab().cells.details && self.tab().grid.table_available() {
+                    self.show_details(false, w, cx)
                 } else {
                     self.tab_mut().drawer = false;
                     if self.tab().browse.is_some() {
@@ -1134,9 +1163,12 @@ impl Render for Workbench {
             }
         }
         let text = match self.tab().state {
+            Status::Running if self.tab().stopping() => "正在停止…",
+            Status::Idle if self.tab().waiting() => "等待查询",
             Status::Idle => "就绪",
             Status::Running => "查询中",
             Status::Success => "已完成",
+            Status::Partial => "结果可能不完整",
             Status::Cancelled => "已停止",
             Status::Error(_) => "查询失败",
         };
@@ -1172,10 +1204,15 @@ impl Render for Workbench {
                         self.shelf.warning.clone()
                     } else if !self.active().draft_warning.is_empty() {
                         self.active().draft_warning.clone()
+                    } else if self.tab().cells.has_changes() && self.tab().state != Status::Success
+                    {
+                        "有本地副本，未写入服务器".into()
                     } else if self.tab().grid.payload()["integerText"] == true {
                         "表格中的大整数按文本显示，JSON 保留原值".into()
                     } else if !self.shelf.note.is_empty() {
                         self.shelf.note.clone()
+                    } else if !self.home && self.tab().copied_request {
+                        "已复制本次查询，未运行。未应用的修改不会带入。".into()
                     } else if self.owner(cx).is_some() {
                         "本机连接".to_owned()
                     } else {

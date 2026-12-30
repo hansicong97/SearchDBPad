@@ -23,8 +23,11 @@ const many = (value) => Array.isArray(value) ? value : [value]
 function matches(hit, predicate) {
   if (!predicate || predicate.match_all) return true
   if (predicate.bool) {
-    const { must = [], filter = [], must_not = [] } = predicate.bool
-    return [...many(must), ...many(filter)].every(q => matches(hit, q)) && !many(must_not).some(q => matches(hit, q))
+    const { must = [], filter = [], must_not = [], should = [], minimum_should_match } = predicate.bool
+    const required = [...many(must), ...many(filter)]
+    const min = minimum_should_match ?? (required.length === 0 && many(should).length ? 1 : 0)
+    return required.every(q => matches(hit, q)) && !many(must_not).some(q => matches(hit, q)) &&
+      many(should).filter(q => matches(hit, q)).length >= min
   }
   if (predicate.exists) return field(hit, predicate.exists.field) != null
   const [op, args] = Object.entries(predicate)[0]
@@ -53,17 +56,24 @@ function search(rows, { query, sort, from = 0, size = 10 }) {
 }
 // A deliberately small Solr fixture. Only exercise the q, fq, sort and
 // paging conventions used in the native window scenarios.
-function select (rows, params) {
-  const must = [params.get('q'), ...params.getAll('fq')].filter(Boolean).map(text => {
-    if (text === '*:*') return { match_all: {} }
-    const pair = /^(status|channel|city|reason):([^:]+)$/.exec(text)
-    if (!pair) throw Error('Unsupported Solr fixture query')
-    return { term: { [pair[1]]: pair[2] } }
+function solrPredicate (text) {
+  if (text === '*:*') return () => true
+  const groups = text.split(' OR ').map(group => {
+    if (group.startsWith('(') && group.endsWith(')')) group = group.slice(1, -1)
+    return group.split(' AND ').map(term => {
+      const pair = /^(status|channel|city|reason):([\p{L}\p{N}_]+)$/u.exec(term)
+      if (!pair) throw Error('Unsupported Solr fixture query')
+      return hit => field(hit, pair[1]) === pair[2]
+    })
   })
+  return hit => groups.some(group => group.every(matches => matches(hit)))
+}
+function select (rows, params) {
+  const must = [params.get('q'), ...params.getAll('fq')].filter(Boolean).map(solrPredicate)
   const order = params.get('sort')?.match(/^(\w+) (asc|desc)$/)
   if (params.has('sort') && !order) throw Error('Unsupported Solr sort')
-  const { hits } = search(rows, {
-    query: { bool: { must } }, sort: order && [{ [order[1]]: order[2] }],
+  const { hits } = search(rows.filter(row => must.every(matches => matches(row))), {
+    sort: order && [{ [order[1]]: order[2] }],
     size: Number(params.get('rows') || '10'), from: Number(params.get('start') || '0')
   })
   const docs = hits.hits.map(({ _id, _source: { user, ...fields } }) => ({

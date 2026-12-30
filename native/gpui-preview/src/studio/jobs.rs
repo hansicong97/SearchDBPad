@@ -160,6 +160,10 @@ impl Workbench {
                         if refresh {s.refresh_catalog(w,cx);}
                         cx.notify();
                     }
+                    if let Some(ws) = s.spaces.iter_mut().find(|ws| ws.id == owner && ws.read_revoked)
+                        && ws.transfer.as_ref().is_some_and(|p| p.id == id && !p.busy()) {
+                        ws.transfer = None;
+                    }
                     return;
                 }
                 if s.panel.as_ref().is_none_or(|p| p.id != id) {

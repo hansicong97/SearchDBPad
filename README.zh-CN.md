@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定版本，当前为 **1.0.1**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
+SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 搜索客户端。产品统一由 [SearchDBPad.ps1](SearchDBPad.ps1) 启动。[Cargo.toml](native/gpui-preview/Cargo.toml) 决定源码版本，当前为 **1.0.2**。[Tauri 实验](native/preview/README.md) 保留独立工作区。
 
 目标引擎包括 Elasticsearch 6–9、OpenSearch 1/2、Solr 8/9。默认只读，支持匿名或 Basic。远程 Basic 使用 HTTPS。远程 HTTP 只允许匿名且须确认。Solr 地址需包含 /solr。见[兼容范围与历史证据](docs/COMPATIBILITY.md)。
 
@@ -18,6 +18,15 @@ SearchDBPad 是使用 Rust、GPUI、DirectWrite 和 D3D11 构建的 Windows x64 
 [正式版 1.0.0](docs/releases/v1.0.0.md) 重启后保留主题、工具栏图标模式、表格行高、字段类型显示和默认每页条数。「恢复默认」会保存全部五项默认值。每页条数仅用于新开的浏览标签。
 
 用户库位于 %LOCALAPPDATA%\SearchDBPad.Native。不会自动扫描旧配置。通过[导入预演](native/desktop/README.md)手动选择 JSON 副本，复用连接、分组、收藏、主题和支持的工作台记录。核对新增项后确认，凭据需重填。旧库保持独立。备份不含密码和结果，本地撤销无法撤销服务端写入。
+
+## 1.0.2 更新
+
+[下载 Windows x64](https://github.com/hansicong97/SearchDBPad/releases/tag/v1.0.2) · [发布说明](docs/releases/v1.0.2.md) · [查询与恢复计划](docs/plans/v1.0.2-query-recovery.md) · [验证记录与范围](docs/plans/v1.0.2-verification.md)
+
+- 打开索引或集合直接看表格，点「筛选」再编辑。收起后保留输入，表格和已应用条件不变。最多四行条件逐行选「且」「或」，先算「且」，应用前可看带括号的摘要。
+- 以合成订单为例，选字段 `status`，输入 `failed` 并应用。点订单编号，在记录详情中找 `reason`。遇到嵌套字段可以切换到原始 JSON。
+- 「重试」重复本次请求，「应用」查询正在编辑的条件。修改后查询失败，还可按上次成功条件重查。每次都会重新读取服务。部分返回只供查看。
+- 在「设置 → 数据浏览 → Solr 匹配总数」为新开的 Solr 9 浏览标签选择计数方式。默认跟随服务端。优先精确可能更慢，允许近似可设阈值，实际结果仍可能精确。Solr 8 和独立查询沿用原行为。
 
 ## 1.0.1 更新
 

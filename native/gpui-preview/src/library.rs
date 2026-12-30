@@ -138,7 +138,7 @@ impl Workspace {
         self.writable = false;
     }
     pub fn live(&self) -> bool {
-        !self.form && !self.connection.is_null() && self.handshake.is_none()
+        !self.read_revoked && !self.form && !self.connection.is_null() && self.handshake.is_none()
     }
     pub fn restricted(&self) -> bool {
         self.live() && self.connection["restricted"] == true

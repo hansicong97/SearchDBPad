@@ -290,7 +290,7 @@ impl Workbench {
                         .min_w_0()
                         .whitespace_normal()
                         .text_color(p.danger)
-                        .child("重连会丢弃此连接所有标签的单元格草稿和未保存的编辑。"),
+                        .child("重连会丢弃此连接所有标签的未应用筛选、单元格草稿和未保存编辑。"),
                 )
                 .child(
                     p.button("keep-cells")

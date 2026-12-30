@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-SearchDBPad is a Windows x64 search client built with Rust, GPUI, DirectWrite and D3D11. The only product entry is [SearchDBPad.ps1](SearchDBPad.ps1). [Cargo.toml](native/gpui-preview/Cargo.toml) defines the version, currently **1.0.1**. The [Tauri experiment](native/preview/README.md) stays in its own workspace.
+SearchDBPad is a Windows x64 search client built with Rust, GPUI, DirectWrite and D3D11. The only product entry is [SearchDBPad.ps1](SearchDBPad.ps1). [Cargo.toml](native/gpui-preview/Cargo.toml) defines the source version, currently **1.0.2**. The [Tauri experiment](native/preview/README.md) stays in its own workspace.
 
 Target engines include Elasticsearch 6–9, OpenSearch 1/2 and Solr 8/9. Start read-only. Use anonymous access or Basic. Use HTTPS for remote Basic. Remote HTTP requires explicit consent and anonymous access. Put /solr in the Solr base URL. See [compatibility and historical evidence](docs/COMPATIBILITY.md).
 
@@ -18,6 +18,15 @@ Extract the entire ZIP to a new directory and run searchdbpad-gpui.exe. It requi
 [Version 1.0.0](docs/releases/v1.0.0.md) remembers the theme, toolbar icons, row density, field types and default page size across restarts. Reset restores all five defaults. Page size applies to new browse tabs.
 
 Keep the profile under %LOCALAPPDATA%\SearchDBPad.Native. Never auto-scan old profiles. Use [import preview](native/desktop/README.md) on selected JSON copies for connections, folders, favorites, theme and supported workbench records. Confirm additions and re-enter credentials. Old stores stay separate. Backups omit passwords and results. Local undo cannot reverse server writes.
+
+## What's new in 1.0.2
+
+[Download for Windows x64](https://github.com/hansicong97/SearchDBPad/releases/tag/v1.0.2) · [Release notes](docs/releases/v1.0.2.md) · [Query and recovery plan](docs/plans/v1.0.2-query-recovery.md) · [Verification and limitations](docs/plans/v1.0.2-verification.md)
+
+- Open an index or collection to see its rows. Expand Filters to edit. Collapsing it keeps your input and leaves the current result unchanged. Join up to four conditions with AND or OR. AND binds first. Check the parentheses in the summary before applying.
+- For example, on the synthetic orders, choose `status`, enter `failed` and apply. Click an order ID and look for `reason` in record details. Switch to the original JSON for nested values.
+- Retry repeats the submitted request. Apply runs the edited filters. After a failed change you can also rerun the last successful request. Each reads the service again. An incomplete response is available for inspection only.
+- In Settings → Data browsing, choose the Solr match count preference for new Solr 9 browse tabs. The default follows the server. Prefer exact may cost more time. Allow approximate accepts a threshold and may still return an exact count. Solr 8 and standalone queries keep their existing behavior.
 
 ## What's new in 1.0.1
 

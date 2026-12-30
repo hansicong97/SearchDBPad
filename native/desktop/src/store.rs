@@ -137,6 +137,25 @@ pub struct DisplaySettings {
     pub types: bool,
     pub page: u64,
     pub icons: bool,
+    /// None follows the server. i32::MAX prefers exact Solr 9 counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub solr_count: Option<u32>,
+}
+impl DisplaySettings {
+    pub const EXACT: u32 = i32::MAX as u32;
+
+    pub fn threshold(input: &str) -> Option<u32> {
+        if !input.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        input.parse().ok().filter(|n| (1..Self::EXACT).contains(n))
+    }
+
+    pub fn browse_count(&self, solr: bool, version: &str) -> Option<u32> {
+        (solr && version.split('.').next() == Some("9") && version.contains('.'))
+            .then_some(self.solr_count)
+            .flatten()
+    }
 }
 impl Default for DisplaySettings {
     fn default() -> Self {
@@ -145,6 +164,7 @@ impl Default for DisplaySettings {
             types: true,
             page: 50,
             icons: false,
+            solr_count: None,
         }
     }
 }
@@ -164,6 +184,10 @@ impl From<serde_json::Value> for DisplaySettings {
                 .unwrap_or(defaults.page),
             types: raw["types"].as_bool().unwrap_or(defaults.types),
             icons: raw["icons"].as_bool().unwrap_or(defaults.icons),
+            solr_count: raw["solr_count"]
+                .as_u64()
+                .filter(|n| (1..=u64::from(Self::EXACT)).contains(n))
+                .map(|n| n as u32),
         }
     }
 }

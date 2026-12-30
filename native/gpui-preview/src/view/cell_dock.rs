@@ -29,8 +29,7 @@ impl Key {
             connection: payload["connectionId"].as_str().unwrap_or_default().into(),
             resource: payload["resourceName"].as_str().unwrap_or_default().into(),
             index: hit["index"].as_str().unwrap_or_default().into(),
-            anonymous: id
-                .is_empty()
+            anonymous: (!grid.unique_id(index) || grid.cell(index, field).is_none())
                 .then(|| (payload["requestSeq"].as_u64().unwrap_or_default(), index)),
             id,
             field: field.into(),
@@ -70,6 +69,9 @@ pub(crate) struct CellDock {
     pub(super) drag: Option<(f32, f32)>,
     drafts: HashMap<Key, String>,
     edits: HashMap<Key, String>,
+    // Retain revoked copies for explicit discard on close or reconnect.
+    // Active cell lookup only ever reads drafts and edits.
+    isolated: Vec<HashMap<Key, String>>,
     shown: Option<Key>,
     resume: Option<(Key, bool)>,
     buffer: Option<Buffer>,
@@ -91,6 +93,7 @@ impl Default for CellDock {
             drag: None,
             drafts: HashMap::new(),
             edits: HashMap::new(),
+            isolated: Vec::new(),
             shown: None,
             resume: None,
             buffer: None,
@@ -149,6 +152,25 @@ fn validate(kind: Kind, source: Option<&Value>, value: &str) -> Result<(), &'sta
 }
 
 impl CellDock {
+    pub(crate) fn close_panels(&mut self) {
+        self.open = false;
+        self.details = false;
+        self.clear_selection();
+    }
+    pub(crate) fn break_chain(&mut self) {
+        self.resume = None;
+        self.close_panels();
+    }
+    /// A revoked session can no longer match these keys. Preserve the
+    /// unsaved state for close/reconnect confirmation, not for new results.
+    pub(crate) fn isolate(&mut self) {
+        for map in [&mut self.drafts, &mut self.edits] {
+            if !map.is_empty() {
+                self.isolated.push(std::mem::take(map));
+            }
+        }
+    }
+
     fn restore_cursor(&mut self, grid: &mut Grid) {
         let Some((key, whole)) = self.resume.take() else {
             return;
@@ -166,7 +188,10 @@ impl CellDock {
                     && hit["index"].as_str().unwrap_or_default() == key.index
             })
         });
-        if let Some(index) = row {
+        if let Some(index) = row
+            && grid.unique_id(index)
+            && grid.cell(index, &key.field).is_some()
+        {
             grid.select(index, Some(&key.field));
             if whole {
                 grid.select(index, None);
@@ -174,12 +199,13 @@ impl CellDock {
         }
     }
     pub(crate) fn has_changes(&self) -> bool {
-        !self.drafts.is_empty() || !self.edits.is_empty()
+        !self.drafts.is_empty() || !self.edits.is_empty() || !self.isolated.is_empty()
     }
     pub(crate) fn clear_selection(&mut self) {
         self.shown = None;
         self.ask = None;
         self.buffer = None;
+        self.editing = false;
         self.drag = None;
         self.message.clear();
     }
@@ -192,7 +218,7 @@ impl CellDock {
             }
     }
     pub(crate) fn mark(&self, grid: &Grid, index: usize, field: &str) -> Option<bool> {
-        if !self.has_changes() {
+        if !self.has_changes() || grid.incomplete() || grid.cell(index, field).is_none() {
             return None;
         }
         let key = Key::new(grid, index, field);
@@ -208,16 +234,24 @@ impl QueryTab {
     pub(crate) fn start_grid_request(&mut self) {
         // Reuse only the same record on this connection. Never carry an
         // anonymous selection over by its old visual position.
-        let selected = self
-            .grid
-            .selection
-            .as_ref()
-            .map(|s| (Key::new(&self.grid, s.index, &s.key), s.whole));
+        if self.state == Status::Success {
+            self.cells.resume = self
+                .grid
+                .selection
+                .as_ref()
+                .map(|s| (Key::new(&self.grid, s.index, &s.key), s.whole));
+        } else if self.state == Status::Idle {
+            // A manually edited query starts a different recovery chain.
+            self.cells.break_chain();
+        }
         self.reset();
-        self.cells.resume = selected;
     }
     pub(crate) fn finish_grid_request(&mut self) {
         self.cells.restore_cursor(&mut self.grid);
+        if self.grid.selection.is_none() {
+            self.cells.close_panels();
+            return;
+        }
         if self.cells.open || self.cells.details {
             self.restore_panels();
         } else {
@@ -246,17 +280,24 @@ impl QueryTab {
         self.grid.cell(selection.index, &selection.key)
     }
     fn editable(&self) -> bool {
-        self.grid
-            .selection
-            .as_ref()
-            .is_some_and(|s| !matches!(s.key.as_str(), "_id" | "_index"))
+        self.state == Status::Success
+            && self.grid.table_available()
+            && self
+                .grid
+                .selection
+                .as_ref()
+                .is_some_and(|s| !matches!(s.key.as_str(), "_id" | "_index"))
             && self.cell_source().is_some()
     }
 }
 
 impl Workbench {
     pub(crate) fn show_cell(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) || !self.tab().grid.table_available() {
+        if self.composing(w, cx)
+            || self.confirm.is_some()
+            || self.tab().state != Status::Success
+            || !self.tab().grid.table_available()
+        {
             return;
         }
         let tab = self.tab_mut();
@@ -273,7 +314,12 @@ impl Workbench {
 
     pub(crate) fn sync_cell(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let tab = self.tab();
-        if !tab.cells.open || !tab.grid.table_available() || self.home || self.active().form {
+        if tab.state != Status::Success
+            || !tab.cells.open
+            || !tab.grid.table_available()
+            || self.home
+            || self.active().form
+        {
             return;
         }
         let Some(selection) = tab.grid.selection.as_ref() else {
@@ -389,9 +435,9 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn cell_change(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cell_change(&mut self, cx: &mut Context<Self>) {
         let tab = self.tab();
-        if !tab.cells.editing {
+        if !tab.cells.editing || !tab.editable() {
             return;
         }
         let (Some(key), Some(buf)) = (tab.cells.shown.clone(), &tab.cells.buffer) else {
@@ -412,7 +458,7 @@ impl Workbench {
     }
 
     fn finish_cell(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) {
+        if self.composing(w, cx) || !self.tab().editable() {
             return;
         }
         let Some(key) = self.tab().cells.shown.clone() else {
@@ -471,6 +517,7 @@ impl Workbench {
     ) -> bool {
         let tab = self.tab();
         if !tab.cells.open
+            || tab.state != Status::Success
             || !tab.grid.table_available()
             || self.home
             || self.active().form
@@ -546,6 +593,39 @@ mod tests {
         grid.set_response(page, String::new());
         dock.restore_cursor(&mut grid);
         assert!(grid.selection.is_none());
+    }
+
+    #[test]
+    fn ambiguous_ids_and_missing_fields_never_resurrect_a_selection_or_copy() {
+        let mut grid = Grid::default();
+        let mut page = json!({"connectionId":"c","resourceName":"orders","requestSeq":1,"hits":[
+            {"id":"1","index":"a","fields":{"status":"failed"}}]});
+        grid.set_response(page.clone(), String::new());
+        let key = Key::new(&grid, 0, "status");
+        let mut dock = CellDock::default();
+        dock.edits.insert(key.clone(), "local".into());
+        for hits in [
+            json!([{"id":"1","index":"a","fields":{"status":"failed"}},{"id":"1","index":"a","fields":{"status":"paid"}}]),
+            json!([{"id":"1","index":"a","fields":{}}]),
+            json!([{"index":"a","fields":{"status":"failed"}}]),
+            json!([{"index":"b","id":"1","fields":{"status":"failed"}}]),
+        ] {
+            dock.resume = Some((key.clone(), false));
+            page["hits"] = hits;
+            page["requestSeq"] = 2.into();
+            grid.set_response(page.clone(), String::new());
+            dock.restore_cursor(&mut grid);
+            assert!(grid.selection.is_none() && dock.resume.is_none());
+            assert_eq!(dock.mark(&grid, 0, "status"), None);
+        }
+        page["hits"][0]["index"] = "a".into();
+        grid.set_response(page, String::new());
+        dock.restore_cursor(&mut grid);
+        assert!(grid.selection.is_none());
+        assert_eq!(dock.mark(&grid, 0, "status"), Some(true));
+        dock.isolate();
+        assert!(dock.has_changes());
+        assert_eq!(dock.mark(&grid, 0, "status"), None);
     }
 
     #[test]

@@ -93,31 +93,29 @@ impl Workbench {
             }else{
                 "先固定 A，再返回当前标签修改查询并运行 B。固定结果只在当前会话有效。"
             },p));
-        let summary =
-            |label: &'static str, count: u64, lower: bool, at: String, took: u64, n: usize| {
-                stack()
-                    .gap(px(5.))
-                    .flex_1()
-                    .min_w(px(178.))
-                    .p(px(14.))
-                    .bg(p.surface)
-                    .rounded(px(6.))
-                    .child(muted(label, p))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(21.))
-                            .child(format!("{}{} 条", if lower { "≥ " } else { "" }, count)),
-                    )
-                    .child(muted(format!("本页取 {n} 条   ·   服务端 {took} ms"), p))
-                    .child(muted(at, p))
-            };
+        let summary = |label: &'static str, count: String, at: String, took: u64, n: usize| {
+            stack()
+                .gap(px(5.))
+                .flex_1()
+                .min_w(px(178.))
+                .p(px(14.))
+                .bg(p.surface)
+                .rounded(px(6.))
+                .child(muted(label, p))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(21.))
+                        .child(count),
+                )
+                .child(muted(format!("本页取 {n} 条   ·   服务端 {took} ms"), p))
+                .child(muted(at, p))
+        };
         let mut pair = wrap();
         if let Some(a) = &tab.pinned {
             pair = pair.child(summary(
                 "A   已固定",
-                a.count,
-                a.relation == "gte",
+                crate::grid::count_text(&a.relation, Some(a.count)),
                 a.at.clone(),
                 a.took,
                 a.rows,
@@ -131,14 +129,20 @@ impl Workbench {
                 } else {
                     "当前结果"
                 },
-                raw["total"].as_u64().unwrap_or(0),
-                raw["totalRelation"] == "gte",
+                tab.grid.count_label(),
                 tab.sample_time.clone().unwrap_or_default(),
                 raw["took"].as_u64().unwrap_or(0),
                 raw["hits"].as_array().map_or(0, |v| v.len().min(100)),
             ));
         } else {
-            pair = pair.child(muted("请先运行查询", p));
+            pair = pair.child(muted(
+                if tab.state == Status::Partial {
+                    "本次结果可能不完整，重试成功后再对比。"
+                } else {
+                    "请先取得完整的查询结果。"
+                },
+                p,
+            ));
         }
         head = head.child(pair);
         let Some(diff) = &self.panel().difference else {

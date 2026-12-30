@@ -42,7 +42,7 @@ impl Grid {
             .as_ref()
             .is_some_and(|s| !s.whole && s.key == name);
         let kind = if show_types { tab.field_type(name) } else { "" };
-        let sortable = tab.kind(name).sortable(name);
+        let sortable = !self.incomplete() && tab.kind(name).sortable(name);
         let ordered = self.order.key == name;
         let next = next_header_order(ordered, self.order.desc);
         let key = name.to_owned();
@@ -275,7 +275,11 @@ impl Grid {
             fixed,
         } = column;
         let value = self.cell(index, key);
-        let text = format_cell(value);
+        let text = if key == "_id" && value.is_none_or(Value::is_null) {
+            "查看详情".to_owned()
+        } else {
+            format_cell(value)
+        };
         let selected = self.selection.as_ref().filter(|s| s.index == index);
         let active = selected.is_some_and(|s| !s.whole && s.key == key);
         let marker = tab.cells.mark(self, index, key);
@@ -311,7 +315,21 @@ impl Grid {
                     .bg(if selected.is_some() { p.soft } else { p.raised })
             })
             .when(key == "_id", |d| {
-                d.font_family("Consolas").text_color(p.accent)
+                d.font_family("Consolas")
+                    .text_color(p.accent)
+                    .tab_index(0)
+                    .aria_label(format!("查看记录详情 {text}"))
+                    .focus_visible(move |b| b.bg(p.soft).border_1().border_color(p.accent))
+                    .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                        if !e.keystroke.modifiers.control
+                            && matches!(e.keystroke.key.as_str(), "enter" | "space" | " ")
+                        {
+                            cx.stop_propagation();
+                            w.prevent_default();
+                            s.select_grid(index, Some("_id"), w, cx);
+                            s.show_details(true, w, cx);
+                        }
+                    }))
             })
             .when(value.is_none_or(Value::is_null), |d| d.text_color(p.muted))
             .when(active, |d| {
@@ -337,7 +355,9 @@ impl Grid {
                     w.prevent_default();
                     cx.stop_propagation();
                     s.select_grid(index, Some(&name), w, cx);
-                    if ev.click_count == 2 {
+                    if name == "_id" {
+                        s.show_details(true, w, cx);
+                    } else if ev.click_count == 2 {
                         s.show_cell(true, w, cx);
                     }
                 }),

@@ -34,3 +34,32 @@ test('Solr keeps q, fq, sort, start and rows independent', () => {
   assert.equal(select(rows, new URLSearchParams('q=status:FAILED')).response.numFound, 0)
   assert.throws(() => select(rows, new URLSearchParams('q=unknown:failed')))
 })
+
+test('orders union counts overlapping records once and mixed groups retain order', () => {
+  const app = { term: { channel: 'app' } }
+  const expensive = { range: { amount: { gt: 368 } } }
+  const result = query => search(rows, { query, size: 50 }).hits.hits
+  const both = { bool: { must: [failed, app] } }
+  const any = { bool: { should: [failed, app], minimum_should_match: 1 } }
+  const mixed = { bool: { should: [failed, { bool: { must: [app, expensive] } }], minimum_should_match: 1 } }
+  assert.equal(result(failed)[0]._id, 'ORD-20715')
+  assert.equal(result(both).length, 9)
+  assert.equal(result(any).length, 33)
+  assert.equal(result(mixed).length, 20)
+  assert.equal(result({ bool: { ...any.bool, minimum_should_match: 2 } }).length, 9)
+  assert.deepEqual(result(mixed), rows.filter(({ _source: s }) => s.status === 'failed' || (s.channel === 'app' && s.amount > 368)))
+})
+
+test('repeated Solr fq and one OR expression have independent q semantics', () => {
+  const { select } = require('./v8-orders.cjs')
+  const count = (q, ...fq) => {
+    const params = new URLSearchParams({ q, rows: 50 })
+    for (const f of fq) params.append('fq', f)
+    return select(rows, params).response.numFound
+  }
+  assert.equal(count('*:*', 'status:failed', 'channel:app'), 9)
+  assert.equal(count('*:*', 'status:failed OR channel:app'), 33)
+  assert.equal(count('status:paid', 'status:failed OR channel:app'), 8)
+  assert.equal(count('*:*', 'status:pending OR (status:failed AND channel:app)'), 25)
+  assert.throws(() => count('*:*', '{!terms}status:failed OR channel:app'))
+})

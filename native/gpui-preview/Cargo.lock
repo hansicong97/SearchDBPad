@@ -5147,7 +5147,7 @@ dependencies = [
 
 [[package]]
 name = "searchdbpad-gpui"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "gpui",
  "gpui-component",

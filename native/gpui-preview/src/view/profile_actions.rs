@@ -9,6 +9,14 @@ enum Action {
 }
 
 impl Workbench {
+    pub(super) fn reconnect_session(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.activate_connection(id, w, cx);
+        // Switching workspaces can be vetoed by an active import.
+        if self.active().id == id && self.active().read_revoked {
+            self.connection_dialog(FormMode::Retry, w, cx);
+        }
+    }
+
     pub(crate) fn open_saved(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         if self.composing(w, cx) || self.confirm.is_some() {
             return;
@@ -98,6 +106,9 @@ impl Workbench {
             return;
         }
         match action {
+            Action::Open if self.active().read_revoked => {
+                self.reconnect_session(self.active().id, w, cx);
+            }
             Action::Open => {
                 if let Some(id) = id {
                     self.open_saved(id, w, cx);
@@ -140,10 +151,9 @@ impl Workbench {
         if self.confirm.is_some() || self.panel.is_some() || self.composing(w, cx) {
             return;
         }
-        let live = self
-            .spaces
-            .iter()
-            .any(|ws| Some(ws.id) == session && ws.live());
+        let owner = self.spaces.iter().find(|ws| Some(ws.id) == session);
+        let live = owner.is_some_and(Workspace::live);
+        let revoked = owner.is_some_and(|ws| ws.read_revoked);
         let item = |label: &'static str, action| {
             let key = id.clone();
             Choice::new(label, move |s, w, cx| {
@@ -151,12 +161,14 @@ impl Workbench {
             })
         };
         let mut choices = Vec::new();
-        if !live && id.is_some() {
+        if revoked {
+            choices.push(item("重新连接", Action::Open));
+        } else if !live && id.is_some() {
             choices.push(item("打开连接", Action::Open));
         }
         choices.push(item("连接设置", Action::Edit));
         choices.push(item("导入导出", Action::Transfer).enabled(live));
-        if live || (session.is_some() && self.spaces.len() > 1) {
+        if live || revoked || (session.is_some() && self.spaces.len() > 1) {
             choices.push(Choice::divider());
             choices.push(item(
                 if live { "关闭连接" } else { "关闭会话" },

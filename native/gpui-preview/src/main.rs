@@ -42,6 +42,7 @@ enum Status {
     Idle,
     Running,
     Success,
+    Partial,
     Cancelled,
     Error(String),
 }
@@ -51,6 +52,9 @@ struct Active {
     sequence: u64,
     message: String,
     abort: tokio::task::AbortHandle,
+    // A stopped request can finish on the next frame before the UI sees
+    // its JoinHandle. Retain only a confirmed access failure, never data.
+    invalidation: Arc<std::sync::OnceLock<QueryFailure>>,
     start: Instant,
     stopped: bool,
     snapshot: Option<Entity<EditorState>>,
@@ -125,6 +129,7 @@ struct Workbench {
 enum Close {
     Tab(usize),
     Connection,
+    Reset(usize),
 }
 
 struct Workspace {
@@ -143,6 +148,7 @@ struct Workspace {
     engine: usize,
     generation: u64,
     connection: Value,
+    read_revoked: bool,
     host: String,
     alias: Entity<InputState>,
     url: Entity<InputState>,
@@ -357,7 +363,7 @@ impl Workbench {
         self.complete(job, w, cx, move |s, result, _w, _cx| {
             let Some(tab) = s
                 .tabs_mut()
-                .find(|t| t.id == owner && t.schema_generation == generation)
+                .find(|t| t.id == owner && t.schema_generation == generation && !t.blocked())
             else {
                 return;
             };
@@ -418,12 +424,13 @@ impl Workbench {
     fn can_run(&self) -> bool {
         !self.home
             && !self.tab().favorites
+            && !self.tab().blocked()
             && self.active().handshake.is_none()
             && !self.active().form
             && !self.tab().target.is_empty()
             && self.running().is_none()
             && self.confirm.is_none()
-            && self.active().connection["capabilities"]["documentQuery"] == true
+            && self.active().caps("documentQuery")
     }
     const APPLY_BUSY: &str = "请先等待当前查询结束或停止后再应用。";
 
@@ -456,7 +463,7 @@ impl Workbench {
             {
                 continue;
             }
-            self.submit_query(index, position, first.body.into(), w, cx);
+            self.submit_query(index, position, first.body.into(), None, w, cx);
         }
     }
 
@@ -467,21 +474,31 @@ impl Workbench {
         // Programmatic editor updates (including paging) do not emit Change.
         // Save exactly what is submitted even when a run starts in the same turn.
         self.edited(self.active().id, cx);
-        let submitted = self.tab().editor.read(cx).value();
-        self.submit_query(self.selected, self.active().current, submitted, w, cx);
+        let submitted = if let Some(b) = &self.tab().browse {
+            let Some(body) = b.submitted.clone() else {
+                return;
+            };
+            body
+        } else {
+            self.tab().editor.read(cx).value()
+        };
+        self.submit_query(self.selected, self.active().current, submitted, None, w, cx);
     }
     fn submit_query(
         &mut self,
         index: usize,
         position: usize,
         submitted: SharedString,
+        change: Option<view::Submission>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let start = Instant::now();
+        if index == self.selected && position == self.active().current {
+            self.cell_change(cx);
+        }
         let space = &mut self.spaces[index];
-        space.sequence += 1;
-        let sequence = space.sequence;
+        let sequence = space.sequence + 1;
         let id = space.connection["connectionId"]
             .as_str()
             .unwrap_or_default();
@@ -491,11 +508,24 @@ impl Workbench {
             match request(id, &tab.target, sequence, space.engine == 2, &submitted) {
                 Ok(pair) => pair,
                 Err(e) => {
-                    tab.state = Status::Error(e);
+                    if let Some(b) = &mut tab.browse {
+                        b.reject(e);
+                    } else {
+                        tab.state = Status::Error(e);
+                    }
                     cx.notify();
                     return;
                 }
             };
+        space.sequence = sequence;
+        if let Some(b) = &mut tab.browse {
+            if let Some(change) = change {
+                b.commit(change, w, cx);
+                tab.editor
+                    .update(cx, |e, cx| e.set_value(submitted.clone(), w, cx));
+            }
+            b.record_request(submitted.clone(), space.engine == 2);
+        }
         if self.selected == index
             && space.current == position
             && self.shelf.note == Self::CHECK_TARGET
@@ -503,7 +533,12 @@ impl Workbench {
             self.shelf.note.clear();
         }
         tab.start_grid_request();
+        if self.selected == index && space.current == position {
+            self.choices = None;
+            self.calendar = None;
+        }
         tab.state = Status::Running;
+        let min_exact_count = tab.browse.as_ref().and_then(|b| b.min_exact_count);
         let session = space.session.clone();
         let record = if tab.browse.is_some() {
             None
@@ -514,8 +549,16 @@ impl Workbench {
         let finished = Arc::new(std::sync::OnceLock::new());
         #[cfg(feature = "probe")]
         let worker = finished.clone();
+        let invalidation = Arc::new(std::sync::OnceLock::new());
+        let access = invalidation.clone();
         let job = self.runtime.spawn(async move {
-            let reply = session.query_with_response(&body).await;
+            let reply = session.browse_with_response(&body, min_exact_count).await;
+            if let Err(err) = &reply {
+                let issue = query_failure(err);
+                if issue.invalidated {
+                    let _ = access.set(issue);
+                }
+            }
             #[cfg(feature = "probe")]
             let _ = worker.set(Instant::now());
             reply
@@ -526,6 +569,7 @@ impl Workbench {
             sequence,
             message,
             abort: job.abort_handle(),
+            invalidation,
             start,
             stopped: false,
             snapshot: None,
@@ -595,22 +639,9 @@ impl Workbench {
         if self.selected == index && self.shelf.note == Self::APPLY_BUSY {
             self.shelf.note.clear();
         }
-        if space.closing == Some(owner) {
-            space.closing = None;
-            if let Some(record) = &active.record {
-                self.complete_history(
-                    record,
-                    Outcome::Cancelled,
-                    active.submitted_at.elapsed().as_millis(),
-                    None,
-                    cx,
-                );
-            }
-            self.remove_tab(index, owner, w, cx);
-            self.start_next_browse(index, w, cx);
-            return;
-        }
+        let closing = space.closing == Some(owner);
         if foreground
+            && !closing
             && active
                 .snapshot
                 .as_ref()
@@ -621,40 +652,102 @@ impl Workbench {
         tab.elapsed = active.start.elapsed().as_millis();
         tab.state = match response {
             _ if active.stopped => Status::Cancelled,
-            Some((_, submitted)) if tab.editor.read(cx).value() != submitted => {
+            Some((Ok(_), submitted)) if tab.editor.read(cx).value() != submitted => {
                 Status::Error("查询内容已更改，已忽略旧结果".into())
             }
             Some((
                 Ok(SearchResponse {
                     envelope: mut v,
                     original,
+                    facts,
                 }),
                 submitted,
             )) if matches_response(&v["payload"], &space.connection, &tab.target, sequence) => {
                 tab.grid.solr = space.engine == 2;
                 tab.grid.set_response(v["payload"].take(), original);
+                tab.grid.facts = facts;
                 tab.grid.use_schema(&tab.schema);
                 tab.grid.set_paging(&submitted);
                 if let Some(b) = &tab.browse {
-                    tab.grid.order = b.order.clone();
+                    tab.grid.order = b.applied.order.clone();
                 }
-                tab.finish_grid_request();
-                tab.sample_time = Some(searchdbpad_desktop::query::stamp());
-                Status::Success
+                if tab.grid.incomplete() {
+                    Status::Partial
+                } else {
+                    if let Some(b) = &mut tab.browse {
+                        b.remember(&tab.grid);
+                    }
+                    tab.finish_grid_request();
+                    tab.sample_time = Some(searchdbpad_desktop::query::stamp());
+                    Status::Success
+                }
             }
-            Some((Err(v), _)) => Status::Error(public_error(&v)),
+            Some((Err(v), _)) => {
+                let issue = query_failure(&v);
+                tab.failure = Some(issue);
+                if issue.code == "cancelled" {
+                    Status::Cancelled
+                } else {
+                    Status::Error(issue.message.into())
+                }
+            }
             _ => Status::Error("目标不匹配，已忽略结果".into()),
         };
+        if !matches!(tab.state, Status::Success) {
+            tab.cells.close_panels();
+        }
+        // Even when Stop or Close won the UI race, a confirmed access error
+        // invalidates the other tabs before any queued request is released.
+        if let Some(issue) = active
+            .invalidation
+            .get()
+            .copied()
+            .or_else(|| tab.failure.filter(|f| f.invalidated))
+        {
+            let target = tab.target.clone();
+            // 401 and 403 have the same public code. We cannot prove that
+            // another tab (possibly an alias) still has access on this session.
+            let connection_wide = matches!(issue.code, "auth_failed" | "connection_not_found");
+            let current = space.tabs[space.current].id;
+            let mut invalidated_current = false;
+            space.generation += 1;
+            for affected in &mut space.tabs {
+                if affected.target == target || (connection_wide && !affected.target.is_empty()) {
+                    invalidated_current |= affected.id == current;
+                    affected.schema_generation = space.generation;
+                    affected.invalidate_read(issue, w, cx);
+                }
+            }
+            space.readonly();
+            if connection_wide {
+                space.revoke_session(w, cx);
+            }
+            if (invalidated_current || connection_wide) && self.selected == index {
+                self.choices = None;
+                self.calendar = None;
+                self.shelf.note.clear();
+                self.revoke_data_panel(index);
+            }
+        }
+        let tab = self.spaces[index]
+            .tabs
+            .iter()
+            .find(|t| t.id == owner)
+            .unwrap();
         if let Some(record) = &active.record {
             let outcome = match tab.state {
+                _ if closing => Outcome::Cancelled,
                 Status::Success => Outcome::Success,
+                Status::Partial => Outcome::Interrupted,
                 Status::Cancelled => Outcome::Cancelled,
                 _ => Outcome::Failed,
             };
             let raw = tab.grid.payload();
             let hits =
                 (outcome == Outcome::Success).then(|| searchdbpad_desktop::store::HitSummary {
-                    total: raw["total"].as_u64(),
+                    total: (!tab.grid.facts.untracked)
+                        .then(|| raw["total"].as_u64())
+                        .flatten(),
                     lower_bound: raw["totalRelation"] == "gte",
                     server_ms: raw["took"].as_u64(),
                 });
@@ -666,8 +759,12 @@ impl Workbench {
                 cx,
             );
         }
+        if closing {
+            self.spaces[index].closing = None;
+            self.remove_tab(index, owner, w, cx);
+        }
         #[cfg(feature = "probe")]
-        if foreground {
+        if foreground && !closing {
             self.sample(
                 &active,
                 if via == Completion::Join {
@@ -698,6 +795,7 @@ impl Workbench {
         {
             pending.start = Instant::now();
             pending.stopped = true;
+            cx.notify();
             #[cfg(feature = "probe")]
             {
                 pending.snapshot_at_stop = pending.snapshot.is_some();

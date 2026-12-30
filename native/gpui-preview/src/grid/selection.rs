@@ -55,6 +55,42 @@ fn compare(a: Option<&Value>, b: Option<&Value>, desc: bool) -> Ordering {
 }
 
 impl Grid {
+    /// A response may repeat an ID across concrete indices or even within
+    /// one index. Cache the uniqueness check for visible local-draft marks.
+    pub(crate) fn unique_id(&self, index: usize) -> bool {
+        self.unique_rows
+            .get_or_init(|| {
+                let rows = hits(&self.payload);
+                let mut seen = std::collections::HashMap::new();
+                let mut unique = vec![true; rows.len()];
+                for (i, hit) in rows.iter().enumerate() {
+                    let id = self.cell_text(i, "_id");
+                    let index = hit["index"].as_str().unwrap_or_default();
+                    if id.is_empty() {
+                        unique[i] = false;
+                    } else if let Some(other) = seen.insert((index, id), i) {
+                        unique[i] = false;
+                        unique[other] = false;
+                    }
+                }
+                unique
+            })
+            .get(index)
+            == Some(&true)
+    }
+
+    pub(crate) fn stable_id(&self, index: usize) -> Option<String> {
+        self.unique_id(index).then(|| self.cell_text(index, "_id"))
+    }
+
+    pub(crate) fn inspected_record(&self) -> Option<(&Value, String)> {
+        let index = self.selection.as_ref()?.index;
+        if self.document.as_ref()?.0 != index || !self.table_available() || self.incomplete() {
+            return None;
+        }
+        Some((self.inspected()?, self.stable_id(index)?))
+    }
+
     pub(crate) fn table_available(&self) -> bool {
         !self.json && !hits(&self.payload).is_empty()
     }
@@ -195,13 +231,16 @@ impl QueryTab {
         if !self.grid.table_available() || !(self.cells.open || self.cells.details) {
             return;
         }
-        if self.grid.selection.is_none() {
+        if self.grid.selection.is_none() && self.cells.open {
             let first = self
                 .grid
                 .visible
                 .start
                 .min(hits(&self.grid.payload).len() - 1);
             self.grid.select(self.grid.source_index(first), Some("_id"));
+        }
+        if self.grid.selection.is_none() {
+            return;
         }
         self.grid.reveal_selection();
         if self.cells.details
@@ -231,17 +270,30 @@ impl Workbench {
     }
 
     pub(crate) fn show_details(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.composing(w, cx) || !self.tab().grid.table_available() {
+        if self.composing(w, cx) || self.confirm.is_some() || !self.tab().grid.table_available() {
             return;
+        }
+        if show && self.tab().grid.selection.is_none() {
+            self.shelf.note = "请先选择一条记录。".into();
+            cx.notify();
+            return;
+        }
+        if self.shelf.note == "请先选择一条记录。" {
+            self.shelf.note.clear();
         }
         let tab = self.tab_mut();
         tab.cells.details = show;
         if !show {
             tab.grid.document = None;
+            tab.grid.detail_fields.clear();
         } else {
             tab.restore_panels();
         }
-        tab.grid_focus.focus(w, cx);
+        if tab.grid.document.is_some() {
+            tab.detail_focus.focus(w, cx);
+        } else {
+            tab.grid_focus.focus(w, cx);
+        }
         self.sync_cell(w, cx);
         cx.notify();
     }
@@ -284,11 +336,13 @@ impl Workbench {
         }));
         if !selected.whole {
             list.push(Choice::divider());
-            list.push(Choice::new("单元格编辑器", |s, w, cx| {
-                s.show_cell(true, w, cx)
-            }));
+            list.push(
+                Choice::new("单元格编辑器", |s, w, cx| s.show_cell(true, w, cx))
+                    .enabled(tab.state == crate::Status::Success),
+            );
             if let Some(b) = &tab.browse
                 && !tab.grid.solr
+                && tab.state == crate::Status::Success
             {
                 let source = tab.grid.cell(selected.index, &key);
                 let kind = tab.kind(&key);
@@ -339,6 +393,9 @@ impl Workbench {
         anchor: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.tab().state != crate::Status::Success {
+            return;
+        }
         let order = &self.tab().grid.order;
         let current = order.key == key;
         let action = |text, desc: Option<bool>| {
@@ -361,7 +418,8 @@ impl Workbench {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tab().kind(&key).sortable(&key)
+        if self.tab().state != crate::Status::Success
+            || !self.tab().kind(&key).sortable(&key)
             || self.composing(w, cx)
             || self.confirm.is_some()
             || !self.tab().grid.table_available()
@@ -394,7 +452,7 @@ impl Workbench {
             || self.confirm.is_some()
             || self.active().form
             || !tab.grid.table_available()
-            || !tab.grid_focus.is_focused(w)
+            || !(tab.grid_focus.is_focused(w) || tab.detail_focus.is_focused(w))
         {
             return false;
         }
@@ -405,6 +463,7 @@ impl Workbench {
         let mods = key.modifiers;
         let whole = selection.whole;
         match key.key.as_str() {
+            "escape" if tab.cells.details => self.show_details(false, w, cx),
             "c" if mods.control && !mods.alt => self.copy_grid(whole, cx),
             "f10" if mods.shift => self.grid_menu(tab.grid.active_anchor.bounds(), cx),
             "enter" | "f2" if !whole && !mods.control && !mods.alt => {
@@ -445,6 +504,9 @@ mod tests {
         g.set(raw.clone());
         assert!(g.cell(0, "_id").is_none());
         let schema = json!({"connectionId":"a","resourceName":"orders","uniqueKey":"order_no"});
+        g.select(0, Some("_id"));
+        g.expand(0);
+        assert!(g.inspected_record().is_none());
         for field in ["connectionId", "resourceName"] {
             let mut other = schema.clone();
             other[field] = "other".into();
@@ -454,6 +516,17 @@ mod tests {
         g.use_schema(&schema);
         assert_eq!(g.cell_text(0, "_id"), "0012");
         assert_eq!(g.cell_text(1, "_id"), "45");
+        assert_eq!(g.inspected_record().unwrap().1, "0012");
+        let sample = searchdbpad_desktop::query::Sample::from_response_ids(
+            "orders".into(),
+            "{}".into(),
+            g.payload(),
+            true,
+            |i, _| g.stable_id(i),
+        );
+        assert_eq!(sample.compare(&sample).unwrap()["排名变化"], json!([]));
+        g.facts.partial_results = true;
+        assert!(g.inspected_record().is_none());
         assert_eq!(g.payload(), &raw);
     }
     #[test]

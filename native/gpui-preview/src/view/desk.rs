@@ -505,6 +505,7 @@ impl Workbench {
         }
         if let Some(t) = self.active().tabs.iter().find(|t| {
             t.target == name
+                && !t.failure.is_some_and(|f| f.code == "resource_not_found")
                 && if saved {
                     t.favorites
                 } else {
@@ -538,6 +539,10 @@ impl Workbench {
             self.tab_mut().browse = Some(Browse::new(
                 self.display.page,
                 self.active().engine == 2,
+                self.display.browse_count(
+                    self.active().engine == 2,
+                    self.active().connection["version"].as_str().unwrap_or(""),
+                ),
                 w,
                 cx,
             ));
@@ -554,8 +559,9 @@ impl Workbench {
         let busy = self.tab().pending.is_some();
         let small = width < 740. || self.display.icons;
         let cells = || {
-            let enabled = self.tab().grid.table_available();
             let toggle = |cell: bool| {
+                let enabled = self.tab().grid.table_available()
+                    && (!cell || self.tab().state == Status::Success);
                 let active = if cell {
                     self.tab().cells.open
                 } else {
@@ -601,8 +607,11 @@ impl Workbench {
         let bar = if table {
             bar.child(
                 p.button("refresh")
+                    .when(!self.can_run() && (!busy || self.tab().stopping()), |b| {
+                        b.opacity(0.45).cursor_default()
+                    })
                     .child(if busy { I::Square } else { I::RefreshCw })
-                    .child(if busy { "停止" } else { "刷新" })
+                    .child(self.query_action(width, cx))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if s.tab().pending.is_some() {
                             s.stop(w, cx)
@@ -614,22 +623,32 @@ impl Workbench {
             .child(cells())
             .child(
                 p.button("filter")
+                    .when(self.tab().blocked(), |b| b.opacity(0.45))
                     .when(self.tab().browse.as_ref().unwrap().visible, |b| {
                         b.bg(p.soft).text_color(p.accent)
                     })
-                    .when(
-                        self.tab()
+                    .child({
+                        let count = self
+                            .tab()
                             .browse
                             .as_ref()
-                            .is_some_and(|b| !b.visible && b.dirty(self.tab(), cx)),
-                        |b| b.text_color(p.accent).border_b_2().border_color(p.accent),
-                    )
-                    .child("筛选")
+                            .unwrap()
+                            .applied
+                            .count(ws.engine == 2);
+                        if count == 0 {
+                            "筛选".to_owned()
+                        } else {
+                            format!("筛选 {count}")
+                        }
+                    })
                     .child(I::ChevronDown)
                     .on_click(cx.listener(|s, _, w, cx| {
-                        if !s.composing(w, cx) {
+                        if !s.composing(w, cx) && s.confirm.is_none() && !s.tab().blocked() {
                             if let Some(b) = &mut s.tab_mut().browse {
-                                b.visible = !b.visible
+                                b.visible = !b.visible;
+                                if !b.visible {
+                                    s.tab().grid_focus.focus(w, cx);
+                                }
                             }
                             cx.notify()
                         }
@@ -658,9 +677,38 @@ impl Workbench {
                         .on_click(cx.listener(|s, _, w, cx| s.open_panel(Page::Records, w, cx))),
                 )
         };
-        bar.when(!table && self.tab().state == Status::Success, |b| {
-            b.child(cells())
-        })
+        if ws.read_revoked {
+            // Even a new, untargeted tab must offer recovery after the last
+            // denied tab is closed. The old endpoint is not a live session.
+            return bar
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
+                        .text_color(p.muted)
+                        .when_some(ws.endpoint_at_connect.as_ref(), |d, address| {
+                            d.child(address.name.clone())
+                        }),
+                )
+                .child(div().flex_none().text_color(p.danger).child("连接已失效"))
+                .when(!self.tab().blocked(), |b| {
+                    b.child(
+                        p.primary_button("reconnect-session")
+                            .flex_none()
+                            .child("重新连接")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.connection_dialog(FormMode::Retry, w, cx);
+                            })),
+                    )
+                });
+        }
+        bar.when(
+            !table && matches!(self.tab().state, Status::Success | Status::Partial),
+            |b| b.child(cells()),
+        )
         .child(
             p.button("choose-columns")
                 .child("▥  列")
@@ -669,6 +717,13 @@ impl Workbench {
         .when(table, |b| {
             b.child(
                 p.button("dsl")
+                    .when(
+                        self.tab()
+                            .browse
+                            .as_ref()
+                            .is_none_or(|b| b.submitted.is_none()),
+                        |d| d.opacity(0.45),
+                    )
                     .child(if compact && ws.engine == 2 {
                         "Solr ↗"
                     } else if compact {
@@ -679,10 +734,14 @@ impl Workbench {
                         "{}  DSL 查询 ↗"
                     })
                     .on_click(cx.listener(|s, _, w, cx| {
-                        if s.composing(w, cx) {
+                        if s.composing(w, cx) || s.confirm.is_some() {
                             return;
                         }
+                        let Some(b) = &s.tab().browse else { return };
+                        let Some(body) = &b.submitted else { return };
+                        let count = b.min_exact_count;
                         let mut t = s.tab().text(cx, false);
+                        t.body = body.to_string();
                         t.title = format!(
                             "{} · {}",
                             if s.active().engine == 2 {
@@ -692,7 +751,11 @@ impl Workbench {
                             },
                             t.target
                         );
-                        s.apply_text(t, w, cx)
+                        s.apply_text(t, w, cx);
+                        s.tab_mut().preview_count = count;
+                        s.tab_mut().copied_request = true;
+                        s.shelf.note.clear();
+                        cx.notify();
                     })),
             )
         })

@@ -10,6 +10,7 @@ fn pending(sequence: u64, abort: tokio::task::AbortHandle) -> Active {
         sequence,
         message: String::new(),
         abort,
+        invalidation: Default::default(),
         start: Instant::now(),
         stopped: true,
         snapshot: None,
@@ -32,6 +33,23 @@ fn requesting_abort_does_not_unlock_the_editor() {
     assert!(runtime.block_on(task).unwrap_err().is_cancelled());
     assert!(Active::take_completed(&mut slot, 1, BeforeDraw).is_some());
     assert!(Active::take_completed(&mut slot, 1, Join).is_none());
+}
+
+#[test]
+fn stopped_or_closing_requests_keep_known_access_failures_until_completion() {
+    let runtime = Builder::new_current_thread().build().unwrap();
+    for source in [BeforeDraw, Join] {
+        let task = runtime.spawn(async {});
+        let active = pending(9, task.abort_handle());
+        let issue = super::query_failure(&json!({"payload":{"code":"auth_failed"}}));
+        active.invalidation.set(issue).unwrap();
+        runtime.block_on(task).unwrap();
+        let mut slot = Some(active);
+        assert!(Active::take_completed(&mut slot, 8, source).is_none());
+        let done = Active::take_completed(&mut slot, 9, source).unwrap();
+        assert_eq!(done.invalidation.get(), Some(&issue));
+        assert!(Active::take_completed(&mut slot, 9, Join).is_none());
+    }
 }
 
 #[test]

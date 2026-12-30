@@ -21,9 +21,14 @@ pub(super) struct QueryTab {
     alternate: Option<Entity<EditorState>>,
     pub pending: Option<Active>,
     pub state: Status,
+    pub failure: Option<QueryFailure>,
+    pub show_error_code: bool,
+    pub preview_count: Option<u32>,
+    pub copied_request: bool,
     pub elapsed: u128,
     pub grid: grid::Grid,
     pub grid_focus: FocusHandle,
+    pub detail_focus: FocusHandle,
     pub cells: view::CellDock,
     focus: TabFocus,
     pub drawer: bool,
@@ -92,15 +97,24 @@ impl QueryTab {
             alternate: None,
             pending: None,
             state: Status::Idle,
+            failure: None,
+            show_error_code: false,
+            preview_count: None,
+            copied_request: false,
             elapsed: 0,
             grid: grid::Grid::default(),
             grid_focus: cx.focus_handle(),
+            detail_focus: cx.focus_handle(),
             cells: Default::default(),
             focus: TabFocus::Editor,
             drawer: false,
         }
     }
     pub fn reset(&mut self) {
+        self.preview_count = None;
+        self.copied_request = false;
+        self.failure = None;
+        self.show_error_code = false;
         self.grid.clear_result();
         self.cells.clear_selection();
         self.state = Status::Idle;
@@ -109,6 +123,11 @@ impl QueryTab {
     }
     pub fn bind(&mut self, target: String, generation: u64, w: &mut Window, cx: &mut App) {
         self.reset();
+        self.cells.break_chain();
+        self.pinned = None;
+        if let Some(b) = &mut self.browse {
+            b.forget();
+        }
         // A saved tab keeps an unsent form when the same resource reconnects.
         if self.target != target {
             self.condition = None;
@@ -117,7 +136,6 @@ impl QueryTab {
             job.abort();
         }
         if self.target != target {
-            self.pinned = None;
             self.grid = grid::Grid::default();
         }
         self.target = target;
@@ -137,9 +155,12 @@ impl QueryTab {
             .unwrap_or_else(|| new_editor(solr, w, cx));
         self.alternate = Some(std::mem::replace(&mut self.editor, next));
     }
+    pub(crate) fn pending_filters(&self, cx: &App) -> bool {
+        self.browse.as_ref().is_some_and(|b| b.dirty(self, cx))
+    }
     fn modified(&self, solr: bool, cx: &App) -> bool {
         self.cells.has_changes()
-            || self.browse.as_ref().is_some_and(|b| b.dirty(self, cx))
+            || self.pending_filters(cx)
             || self.content_changed(solr, cx)
             || self.alternate_changed(solr, cx)
             || self.pending_condition(cx).is_some()
@@ -159,6 +180,41 @@ impl QueryTab {
             .as_ref()
             .and_then(|p| p.snapshot.as_ref())
             .unwrap_or(&self.editor)
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.failure.is_some_and(|f| f.invalidated)
+    }
+
+    pub(crate) fn current_document(&self) -> Option<(&Value, String)> {
+        if self.state != Status::Success || self.pending.is_some() {
+            return None;
+        }
+        self.grid.inspected_record()
+    }
+
+    pub(crate) fn invalidate_read(
+        &mut self,
+        failure: QueryFailure,
+        w: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let dirty = self.pending_filters(cx);
+        self.reset();
+        self.failure = Some(failure);
+        self.state = Status::Error(failure.message.into());
+        self.pinned = None;
+        self.cells.break_chain();
+        self.cells.isolate();
+        if let Some(job) = self.schema_job.take() {
+            job.abort();
+        }
+        self.schema = Arc::new(Value::Null);
+        self.schema_error.clear();
+        if let Some(b) = &mut self.browse {
+            b.revoke(dirty, w, cx);
+            self.editor.update(cx, |e, cx| e.set_value("", w, cx));
+        }
     }
 }
 
@@ -252,6 +308,8 @@ impl Workbench {
             return;
         };
         self.home = false;
+        self.choices = None;
+        self.calendar = None;
         self.confirm = None;
         self.remember_focus(w, cx);
         self.active_mut().current = index;

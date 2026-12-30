@@ -791,6 +791,7 @@ async fn untracked_totals_and_64_bit_fields_do_not_become_false_zero_or_rounded_
         false
     );
     assert_eq!(serde_json::from_str::<Value>(&r.original).unwrap(), rows);
+    assert!(r.facts.untracked && !r.facts.terminated_early);
     let p = &r.envelope["payload"];
     assert_eq!(p["integerText"], true);
     assert_eq!(p["totalRelation"], "gte");
@@ -802,4 +803,166 @@ async fn untracked_totals_and_64_bit_fields_do_not_become_false_zero_or_rounded_
     );
     assert_eq!(fields["raw"], "18446744073709551615");
     assert!(p["hits"][0].get("id").is_none());
+}
+
+#[tokio::test]
+async fn browse_count_is_typed_solr_nine_only_and_not_a_shared_json_parameter() {
+    let mut request = json!({"version":1,"kind":"query","payload":{"connectionId":ID,
+        "resourceName":"orders","requestSeq":1,"queryLanguage":"solr","query":{"q":"*:*","rows":20}}});
+    let input = request.to_string();
+    let f = Fixture::open("solr", "9.6.0", true).await;
+    let route = "GET /solr/orders/select?wt=json&q=*%3A*&rows=20&start=0";
+    for (threshold, lower, partial) in [
+        (None, false, false),
+        (Some(1), false, false),
+        (Some(10_000), true, false),
+        (Some(2147483647), true, true),
+        (None, false, true),
+    ] {
+        let path = threshold.map_or_else(
+            || route.to_owned(),
+            |n| format!("{route}&minExactCount={n}"),
+        );
+        let rows = json!({"responseHeader":{"partialResults":partial},"response":{"docs":[],"numFound":0,"numFoundExact":!lower}});
+        let (result, _) = tokio::join!(
+            f.session.browse_with_response(&input, threshold),
+            exchange(&f.listener, &path, rows)
+        );
+        let r = result.unwrap();
+        assert_eq!(r.facts.partial_results, partial);
+        assert!(!r.facts.untracked && !r.facts.terminated_early);
+        assert_eq!(
+            r.envelope["payload"]["totalRelation"],
+            if lower || partial { "gte" } else { "eq" }
+        );
+        assert!(r.envelope["payload"].get("partialResults").is_none());
+    }
+    let omitted = json!({"responseHeader":{"partialResults":"omitted"},
+        "response":{"docs":[],"numFound":0,"numFoundExact":true}});
+    let (result, _) = tokio::join!(
+        f.session.browse_with_response(&input, None),
+        exchange(&f.listener, route, omitted)
+    );
+    let r = result.unwrap();
+    assert!(r.facts.partial_results);
+    assert_eq!(r.envelope["payload"]["totalRelation"], "gte");
+    for n in [0, 2147483648] {
+        let error = f
+            .session
+            .browse_with_response(&input, Some(n))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error["payload"]["code"], "invalid_request");
+    }
+    request["payload"]["query"]["minExactCount"] = 10.into();
+    let error = f
+        .session
+        .query_with_response(&request.to_string())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error["payload"]["code"], "unsupported_capability");
+    let f = Fixture::open("solr", "8.11.1", true).await;
+    let error = f
+        .session
+        .browse_with_response(&input, Some(10))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error["payload"]["code"], "unsupported_capability");
+}
+
+#[tokio::test]
+async fn browse_read_contract_after_handshake_for_each_supported_major() {
+    for (engine, version) in [
+        ("elasticsearch", "6.8.23"),
+        ("elasticsearch", "7.17.15"),
+        ("elasticsearch", "8.15.0"),
+        ("elasticsearch", "9.0.1"),
+        ("opensearch", "1.3.20"),
+        ("opensearch", "2.18.0"),
+        ("solr", "8.11.3"),
+        ("solr", "9.6.0"),
+    ] {
+        let f = Fixture::open(engine, version, true).await;
+        let solr = engine == "solr";
+        let (language, query, route, rows) = if solr {
+            ("solr", json!({"q":"*:*","fq":["status:failed","channel:app"],"rows":20,"start":0}),
+             "GET /solr/orders/select?wt=json&fq=status%3Afailed&fq=channel%3Aapp&q=*%3A*&rows=20&start=0",
+             json!({"responseHeader":{"status":0},"response":{"numFound":0,"docs":[]}}))
+        } else {
+            let total = if version.starts_with("6.") {
+                json!(0)
+            } else {
+                json!({"value":0,"relation":"eq"})
+            };
+            (
+                "elasticsearch-dsl",
+                json!({"query":{"bool":{"should":[{"term":{"status":"failed"}},
+                {"term":{"channel":"app"}}],"minimum_should_match":1}},"from":0,"size":20}),
+                "POST /orders/_search",
+                json!({"took":2,"hits":{"total":total,"hits":[]}}),
+            )
+        };
+        let input = json!({"version":1,"kind":"query","payload":{"connectionId":ID,
+            "resourceName":"orders","requestSeq":1,"queryLanguage":language,"query":query}})
+        .to_string();
+        let (result, sent) = tokio::join!(
+            f.session.browse_with_response(&input, None),
+            exchange(&f.listener, route, rows)
+        );
+        let r = result.unwrap();
+        assert_eq!(
+            r.envelope["payload"]["totalRelation"], "eq",
+            "{engine} {version}"
+        );
+        assert_eq!(r.envelope["payload"]["total"], 0);
+        assert!(!r.facts.terminated_early && !r.facts.untracked && !r.facts.partial_results);
+        if solr {
+            assert!(sent.is_empty());
+        } else {
+            assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), query);
+        }
+    }
+}
+
+#[tokio::test]
+async fn early_termination_is_distinct_from_lower_bound_and_es6_removes_tracking() {
+    for (engine, version, early) in [
+        ("elasticsearch", "6.8.23", false),
+        ("elasticsearch", "8.6.1", true),
+        ("opensearch", "2.9.0", false),
+    ] {
+        let f = Fixture::open(engine, version, true).await;
+        let input = json!({"version":1,"kind":"query","payload":{"connectionId":ID,
+            "resourceName":"orders","requestSeq":1,"queryLanguage":"elasticsearch-dsl","query":{"track_total_hits":false}}}).to_string();
+        let error = f
+            .session
+            .browse_with_response(&input, Some(10))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error["payload"]["code"], "unsupported_capability");
+        let total = if version.starts_with('6') {
+            json!(0)
+        } else {
+            json!({"relation":"gte","value":12})
+        };
+        let rows = json!({"took":1,"terminated_early":early,"hits":{"total":total,"hits":[]}});
+        let (result, sent) = tokio::join!(
+            f.session.query_with_response(&input),
+            exchange(&f.listener, "POST /orders/_search", rows)
+        );
+        let r = result.unwrap();
+        assert_eq!(r.facts.terminated_early, early);
+        assert!(!r.facts.untracked && !r.facts.partial_results);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent)
+                .unwrap()
+                .get("track_total_hits")
+                .is_none(),
+            version.starts_with('6')
+        );
+    }
 }

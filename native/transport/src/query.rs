@@ -5,7 +5,7 @@ use searchdbpad_core::{
 use serde_json::Value;
 
 use crate::codec::{error, from_json, public, to_json};
-use crate::{Reply, Server};
+use crate::{QueryCapture, Reply, Server};
 
 type Check<T> = Result<T, Code>;
 
@@ -45,6 +45,13 @@ fn elastic_hits(raw: &Value, allow_missing_id: bool) -> Check<QueryResult> {
     }
     if raw["_shards"]["failed"].as_u64().is_some_and(|n| n > 0) {
         return Err(Code::HttpError);
+    }
+    if ["timed_out", "terminated_early"]
+        .iter()
+        .any(|k| raw.get(*k).is_some_and(|v| !v.is_boolean()))
+        || raw["_shards"].get("failed").is_some_and(|v| !v.is_u64())
+    {
+        return Err(Code::ParseError);
     }
     let data = &raw["hits"];
     let total = &data["total"];
@@ -137,6 +144,33 @@ pub(crate) fn solr_params(body: &Value) -> Check<Vec<(String, String)>> {
     Ok(params)
 }
 
+/// Solr 9 can report an exhausted limit as "omitted" with an empty page
+/// when the handler does not return partial results. That is not a zero hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SolrCount {
+    Exact,
+    LowerBound,
+    Incomplete,
+}
+
+pub(crate) fn solr_count(raw: &Value) -> Check<SolrCount> {
+    let exact = match raw["response"].get("numFoundExact") {
+        None => true, // Older versions can omit this attribute.
+        Some(Value::Bool(exact)) => *exact,
+        _ => return Err(Code::ParseError),
+    };
+    match raw["responseHeader"].get("partialResults") {
+        Some(Value::Bool(true)) => Ok(SolrCount::Incomplete),
+        Some(Value::String(s)) if s == "omitted" => Ok(SolrCount::Incomplete),
+        None | Some(Value::Bool(false)) => Ok(if exact {
+            SolrCount::Exact
+        } else {
+            SolrCount::LowerBound
+        }),
+        _ => Err(Code::ParseError),
+    }
+}
+
 fn solr_result(raw: &Value, unique_key: Option<&str>) -> Check<QueryResult> {
     let data = &raw["response"];
     let mut hits = vec![];
@@ -152,14 +186,14 @@ fn solr_result(raw: &Value, unique_key: Option<&str>) -> Check<QueryResult> {
             sort_values: None,
         });
     }
-    let partial = raw["responseHeader"]["partialResults"] == true || data["numFoundExact"] == false;
+    let count = solr_count(raw)?;
     Ok(QueryResult {
         took: raw["responseHeader"]["QTime"].as_u64().unwrap_or_default(),
         total: data["numFound"].as_u64().ok_or(Code::ParseError)?,
-        total_relation: if partial {
-            TotalRelation::Gte
-        } else {
+        total_relation: if count == SolrCount::Exact {
             TotalRelation::Eq
+        } else {
+            TotalRelation::Gte
         },
         hits,
     })
@@ -169,7 +203,7 @@ impl Server {
     pub(crate) async fn query(
         &self,
         request: &QueryRequest,
-        capture: Option<&mut String>,
+        capture: Option<&mut QueryCapture>,
     ) -> Reply {
         let fail = |code| error(code, Op::Query);
         let body = request
@@ -265,23 +299,39 @@ impl Server {
         request: &QueryRequest,
         name: &str,
         mut body: Value,
-        capture: Option<&mut String>,
+        mut capture: Option<&mut QueryCapture>,
     ) -> Reply {
         let fail = |code| error(code, Op::Query);
         let mut extras = serde_json::Map::new();
         let mut highlights = Vec::new();
         let show_original = capture.is_some();
+        let count = capture.as_ref().and_then(|out| out.min_exact_count);
+        if let Some(threshold) = count {
+            if !self.supports_count_preference() {
+                return Err(fail(Code::UnsupportedCapability));
+            }
+            if !(1..=i32::MAX as u32).contains(&threshold) {
+                return Err(fail(Code::InvalidRequest));
+            }
+        }
         let mut large_integer = false;
         let result = if self.solr() {
-            let params = solr_params(&body).map_err(fail)?;
+            let mut params = solr_params(&body).map_err(fail)?;
+            if let Some(threshold) = count {
+                params.push(("minExactCount".into(), threshold.to_string()));
+            }
             let unique = self.unique_keys.lock().unwrap().get(name).cloned();
             let mut raw = self
                 .read_json(
                     self.get(&format!("/{name}/select")).query(&params),
                     Op::Query,
-                    capture,
+                    capture.as_deref_mut().map(|out| &mut out.original),
                 )
                 .await?;
+            if let Some(out) = capture {
+                out.facts.partial_results =
+                    solr_count(&raw).map_err(fail)? == SolrCount::Incomplete;
+            }
             if let Some(docs) = raw["response"]["docs"].as_array_mut() {
                 for d in docs {
                     // A Solr version is an opaque 64-bit token, never a JS number.
@@ -300,9 +350,17 @@ impl Server {
                 body.as_object_mut().unwrap().remove("track_total_hits");
             }
             let mut raw = self
-                .read_json(self.search(name, &body), Op::Query, capture)
+                .read_json(
+                    self.search(name, &body),
+                    Op::Query,
+                    capture.as_deref_mut().map(|out| &mut out.original),
+                )
                 .await?;
             let untracked = body["track_total_hits"] == false && raw["hits"]["total"].is_null();
+            if let Some(out) = capture {
+                out.facts.terminated_early = raw["terminated_early"] == true;
+                out.facts.untracked = untracked;
+            }
             if untracked {
                 let returned = raw["hits"]["hits"]
                     .as_array()
@@ -400,6 +458,29 @@ mod tests {
         ] {
             assert!(solr_params(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn malformed_count_or_completion_evidence_is_not_a_clean_zero() {
+        let mut body = json!({"took":1,"hits":{"total":0,"hits":[]}});
+        for key in ["timed_out", "terminated_early"] {
+            body[key] = "false".into();
+            assert!(matches!(elastic_result(&body), Err(Code::ParseError)));
+            body.as_object_mut().unwrap().remove(key);
+        }
+        body["_shards"] = json!({"failed":-1});
+        assert!(matches!(elastic_result(&body), Err(Code::ParseError)));
+        let mut body = json!({"response":{"numFound":0, "docs":[]}, "responseHeader":{"partialResults":"omitted"}});
+        assert_eq!(solr_count(&body).unwrap(), SolrCount::Incomplete);
+        assert_eq!(
+            solr_result(&body, None).unwrap().total_relation,
+            TotalRelation::Gte
+        );
+        body["responseHeader"]["partialResults"] = "unknown".into();
+        assert!(matches!(solr_result(&body, None), Err(Code::ParseError)));
+        body["responseHeader"]["partialResults"] = false.into();
+        body["response"]["numFoundExact"] = "false".into();
+        assert!(matches!(solr_result(&body, None), Err(Code::ParseError)));
     }
 
     #[test]

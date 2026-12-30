@@ -104,6 +104,27 @@ impl Page {
         }
     }
 }
+/// A target tab may outlive both its results and permission to read them.
+/// Switching operations must never carry over an earlier document's ID.
+fn document_defaults(
+    action: Action,
+    target: &str,
+    status: &Status,
+    inspected: Option<(&Value, String)>,
+) -> (String, String) {
+    if *status == Status::Success {
+        if action == Action::CreateDocument {
+            return (target.into(), String::new());
+        }
+        if let Some((hit, id)) = inspected
+            && !id.is_empty()
+        {
+            return (hit["index"].as_str().unwrap_or(target).into(), id);
+        }
+    }
+    (String::new(), String::new())
+}
+
 fn seed(a: Action, target: &str) -> Value {
     use Action::*;
     match a {
@@ -151,19 +172,21 @@ impl Workbench {
             if a == Action::CreateIndex {
                 target.clear();
             }
-            if a.is_document()
-                && a != Action::CreateDocument
-                && let Some(hit) = tab.grid.inspected()
-            {
-                name = hit["id"].as_str().unwrap_or_default().to_string();
-                if let Some(index) = hit["index"].as_str() {
-                    target = index.to_owned();
-                }
+            if a.is_document() {
+                (target, name) =
+                    document_defaults(a, &tab.target, &tab.state, tab.current_document());
             }
         }
         let p = self.panel_mut();
         p.status.clear();
         p.error = false;
+        if matches!(
+            work,
+            Work::Write(Action::ReplaceDocument | Action::DeleteDocument)
+        ) && target.is_empty()
+        {
+            p.message("没有可带入的记录。请先核对目标和文档 ID。", false);
+        }
         p.overview = None;
         if p.page != Tasks {
             set(&p.filter, "", w, cx);
@@ -368,7 +391,7 @@ impl Workbench {
             cx,
         )
     }
-    pub(super) fn refresh_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let ws = self.active();
         if !ws.live() {
             return;
@@ -384,7 +407,7 @@ impl Workbench {
                 return;
             };
             let Ok(r) = reply else { return };
-            if ws.connection["connectionId"] != r["payload"]["connectionId"] {
+            if !ws.live() || ws.connection["connectionId"] != r["payload"]["connectionId"] {
                 return;
             }
             let Some(resources) = r["payload"]["resources"].as_array() else {
@@ -397,7 +420,7 @@ impl Workbench {
                 .collect();
             let mut reload = vec![];
             for tab in &mut ws.tabs {
-                if tab.pending.is_some() || tab.target.is_empty() {
+                if tab.pending.is_some() || tab.target.is_empty() || tab.blocked() {
                     continue;
                 }
                 ws.generation += 1;
@@ -416,5 +439,53 @@ impl Workbench {
             }
             cx.notify();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Status, document_defaults, json};
+    #[test]
+    fn document_prefill_requires_a_current_complete_sample() {
+        let hit = json!({"index":"orders-2026"});
+        let selected = || Some((&hit, "order-1".to_owned()));
+        let empty = (String::new(), String::new());
+        for action in [
+            Action::CreateDocument,
+            Action::ReplaceDocument,
+            Action::DeleteDocument,
+        ] {
+            for status in [
+                Status::Idle,
+                Status::Running,
+                Status::Partial,
+                Status::Cancelled,
+                Status::Error(String::new()),
+            ] {
+                assert_eq!(
+                    document_defaults(action, "orders", &status, selected()),
+                    empty
+                );
+            }
+        }
+        for action in [Action::ReplaceDocument, Action::DeleteDocument] {
+            assert_eq!(
+                document_defaults(action, "orders", &Status::Success, None),
+                empty
+            );
+            assert_eq!(
+                document_defaults(action, "orders", &Status::Success, selected()),
+                ("orders-2026".into(), "order-1".into())
+            );
+        }
+        assert_eq!(
+            document_defaults(
+                Action::CreateDocument,
+                "orders",
+                &Status::Success,
+                selected()
+            ),
+            ("orders".into(), String::new())
+        );
     }
 }

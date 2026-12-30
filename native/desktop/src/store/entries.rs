@@ -172,6 +172,9 @@ pub struct HitSummary {
 }
 impl Entry {
     pub fn hit_label(&self) -> String {
+        if self.lower_bound && self.total == Some(0) {
+            return "总数不确定".into();
+        }
         let marker = if self.lower_bound { "≥ " } else { "" };
         self.total
             .map(|n| format!("命中 {marker}{n}"))

@@ -235,6 +235,21 @@ pub struct Sample {
 }
 impl Sample {
     pub fn from_response(target: String, request: String, payload: &Value, solr: bool) -> Self {
+        Self::from_response_ids(target, request, payload, solr, |_, row| {
+            row["id"].as_str().map(str::to_owned)
+        })
+    }
+
+    /// A Solr schema can arrive after the response. The desktop caller can
+    /// supply the same verified keys it uses for selection without mutating
+    /// the response or cloning entire documents.
+    pub fn from_response_ids(
+        target: String,
+        request: String,
+        payload: &Value,
+        solr: bool,
+        mut key: impl FnMut(usize, &Value) -> Option<String>,
+    ) -> Self {
         let hits = payload["hits"].as_array().map_or(&[][..], Vec::as_slice);
         let mut ids = BTreeMap::new();
         let valid = hits.iter().take(100).enumerate().all(|(i, row)| {
@@ -243,12 +258,10 @@ impl Sample {
             } else {
                 row["index"].as_str().unwrap_or("")
             };
-            let id = row["id"].as_str().unwrap_or("");
+            let Some(id) = key(i, row) else { return false };
             !id.is_empty()
                 && !index.is_empty()
-                && ids
-                    .insert((index.to_owned(), id.to_owned()), i + 1)
-                    .is_none()
+                && ids.insert((index.to_owned(), id), i + 1).is_none()
         });
         let t = time::OffsetDateTime::now_utc();
         Self {
@@ -274,8 +287,9 @@ impl Sample {
         }
         let desc = |s: &Self| -> Result<Value> {
             let q = body(&s.request)?;
+            let count = (s.relation != "untracked").then_some(s.count);
             Ok(
-                json!({"执行时间":s.at,"命中":s.count,"精度":s.relation,"耗时 ms":s.took,"取本页前":s.rows,"排序":q.get("sort"),"起始":q.get("from").or(q.get("start")).and_then(Value::as_u64).unwrap_or(0)}),
+                json!({"执行时间":s.at,"命中":count,"精度":s.relation,"耗时 ms":s.took,"取本页前":s.rows,"排序":q.get("sort"),"起始":q.get("from").or(q.get("start")).and_then(Value::as_u64).unwrap_or(0)}),
             )
         };
         let x = body(&self.request)?;

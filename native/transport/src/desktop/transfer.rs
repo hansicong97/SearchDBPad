@@ -1,7 +1,7 @@
 //! Bounded batches only. Neither the file nor the caller can supply a route,
 //! index or action for an individual row. Reject partial scroll/clear replies.
 use super::*;
-use crate::query::{desktop_filter, solr_params};
+use crate::query::{desktop_filter, solr_count, solr_params, SolrCount};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -330,9 +330,7 @@ impl Download {
                     Op::Job,
                 )
                 .await?;
-            if r["responseHeader"]["partialResults"] == true
-                || r["response"]["numFoundExact"] == false
-            {
+            if solr_count(&r).map_err(|_| malformed())? != SolrCount::Exact {
                 return Err(failed());
             }
             let next = r["nextCursorMark"]

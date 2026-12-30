@@ -39,12 +39,16 @@ impl Workbench {
             notes.push(self.shelf.warning.clone());
         }
         let mut unsaved = 0;
+        let mut filters = 0;
         let mut pending = 0;
         let mut remote = 0;
         let db = self.shelf.store.read();
         for space in &self.spaces {
             let drafts = space.profile.as_ref().map_or(&[][..], |id| db.drafts(id));
             for tab in &space.tabs {
+                if tab.pending_filters(cx) {
+                    filters += 1;
+                }
                 if tab.pending.is_some() {
                     pending += 1;
                 }
@@ -65,6 +69,11 @@ impl Workbench {
                 }
             }
             remote += space.tasks.outstanding();
+        }
+        if filters > 0 {
+            notes.push(format!(
+                "{filters} 个浏览标签有未应用的筛选或排序，退出后会丢失这些修改。"
+            ));
         }
         if unsaved > 0 {
             notes.push(format!(

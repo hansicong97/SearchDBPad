@@ -3,12 +3,16 @@
 use crate::{Palette, Workbench};
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
+use result::Content;
+pub(crate) use result::count_text;
 use searchdbpad_desktop::query::response::Original;
 use serde_json::Value;
 use std::{ops::Range, rc::Rc};
 
 mod columns;
+mod details;
 mod projection;
+mod result;
 mod selection;
 mod table;
 pub(crate) use selection::Selection;
@@ -24,6 +28,8 @@ pub(crate) struct Pagination {
     pub next: bool,
     pub offset: u64,
     pub size: u64,
+    pub ordinary: bool,
+    pub overflow: bool,
 }
 impl Grid {
     pub(crate) fn set_paging(&mut self, text: &str) {
@@ -38,22 +44,27 @@ impl Grid {
         let start = q[offset].as_u64().unwrap_or(0);
         let take = q[size].as_u64().unwrap_or(default);
         let total = self.payload["total"].as_u64().unwrap_or_default();
-        let pageable = take > 0 && q.get("search_after").is_none();
+        let ordinary = take > 0 && q.get("search_after").is_none() && q.get("collapse").is_none();
+        let pageable = ordinary && !self.incomplete();
         let returned = hits(&self.payload).len() as u64;
-        let exact = self.payload["totalRelation"] == "eq" && q.get("collapse").is_none();
+        let exact = self.exact_total().is_some();
         let end = start.saturating_add(take);
         self.page = Pagination {
             previous: pageable && start > 0,
             next: pageable && end <= i32::MAX as u64 && returned >= take && (!exact || end < total),
             offset: start,
             size: take,
+            ordinary,
+            overflow: pageable && returned == 0 && exact && start > 0 && start >= total,
         };
     }
 }
 #[derive(Default)]
 pub struct Grid {
+    pub(crate) facts: searchdbpad_transport::QueryFacts,
     pub solr: bool,
     solr_key: Option<String>,
+    unique_rows: std::cell::OnceCell<Vec<bool>>,
     payload: Value,
     original: Option<Original>,
     columns: Vec<String>,
@@ -71,6 +82,8 @@ pub struct Grid {
     json: bool,
     response: Option<JsonView>,
     document: Option<(usize, JsonView)>,
+    detail_json: bool,
+    detail_fields: Vec<details::Field>,
 }
 
 #[derive(Default)]
@@ -225,6 +238,7 @@ impl Grid {
     // Catalog and first page are concurrent. Only a schema for this exact
     // connection and target may identify a field as the Solr primary key.
     pub(crate) fn use_schema(&mut self, schema: &Value) {
+        self.unique_rows.take();
         self.solr_key = if self.solr
             && schema["connectionId"].is_string()
             && schema["connectionId"] == self.payload["connectionId"]
@@ -251,6 +265,9 @@ impl Grid {
     }
 
     pub(crate) fn page_values(&self, key: &str) -> Vec<String> {
+        if self.incomplete() {
+            return vec![];
+        }
         let mut seen = std::collections::HashSet::new();
         (0..hits(&self.payload).len())
             .filter_map(|i| {
@@ -311,9 +328,12 @@ impl Grid {
             .map(|(i, _)| &self.payload["hits"][*i])
     }
     pub fn expand(&mut self, index: usize) {
+        self.detail_json = false;
+        self.detail_fields.clear();
         self.document = if self.document.as_ref().is_some_and(|(i, _)| *i == index) {
             None
         } else {
+            self.detail_fields = self.read_fields(index);
             hits(&self.payload).get(index).map(|hit| {
                 let view = match self.original.as_ref().and_then(|data| data.record(index)) {
                     Some(record) => JsonView::server(record),
@@ -396,14 +416,26 @@ impl Grid {
         }
         true
     }
-    fn inspector(&self, cx: &Context<Workbench>, p: Palette) -> Option<Div> {
+    fn inspector(
+        &self,
+        cx: &Context<Workbench>,
+        p: Palette,
+        width: f32,
+        tab: &crate::QueryTab,
+    ) -> Option<Div> {
         let (index, view) = self.document.as_ref()?;
-        let id = format_cell(self.cell(*index, "_id"));
+        let id = self
+            .cell(*index, "_id")
+            .map(|v| format_cell(Some(v)))
+            .unwrap_or_default();
+        let narrow = width < 620.;
+        let can_manage = tab.current_document().is_some();
         Some(
             div()
-                .w(relative(0.42))
-                .max_w(px(468.))
-                .min_w(px(222.))
+                .when(narrow, |d| d.absolute().inset_0().occlude().w_full())
+                .when(!narrow, |d| {
+                    d.w(relative(0.42)).max_w(px(468.)).min_w(px(282.))
+                })
                 .bg(p.raised)
                 .h_full()
                 .flex_none()
@@ -431,18 +463,29 @@ impl Grid {
                         .child(
                             div()
                                 .id("document-actions")
-                                .cursor_pointer()
-                                .text_color(p.accent)
+                                .text_color(if can_manage { p.accent } else { p.muted })
                                 .px(px(7.))
                                 .child("管理")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.open_panel(crate::Page::Documents, w, cx)
-                                })),
+                                .when(!can_manage, |d| {
+                                    d.tooltip(crate::view::full_name(
+                                        "需要完整结果和唯一的记录编号。".into(),
+                                    ))
+                                })
+                                .when(can_manage, |d| {
+                                    d.tab_index(0).cursor_pointer().on_click(cx.listener(
+                                        |s, _, w, cx| {
+                                            if s.tab().current_document().is_some() {
+                                                s.open_panel(crate::Page::Documents, w, cx)
+                                            }
+                                        },
+                                    ))
+                                }),
                         )
                         .child(view.copy_button(p))
                         .child(
                             div()
                                 .id("close-document")
+                                .tab_index(0)
                                 .px(px(8.))
                                 .cursor_pointer()
                                 .child("收起")
@@ -451,7 +494,40 @@ impl Grid {
                                 ),
                         ),
                 )
-                .child(div().flex_1().min_h_0().child(view.render(p))),
+                .child(
+                    div()
+                        // GPUI handles Tab as an action before raw key-down.
+                        // Start navigation at the inspector, not the first ID.
+                        .tab_index(0)
+                        .tab_stop(false)
+                        .track_focus(&tab.detail_focus)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .px(px(6.))
+                        .h(px(36.))
+                        .gap(px(4.))
+                        .border_b_1()
+                        .border_color(p.border)
+                        .text_size(px(12.))
+                        .children([false, true].into_iter().map(|json| {
+                            p.button(if json { "detail-json" } else { "detail-fields" })
+                                .child(if json { "原始 JSON" } else { "字段和值" })
+                                .when(self.detail_json == json, |b| {
+                                    b.bg(p.soft).text_color(p.accent)
+                                })
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.tab_mut().grid.detail_json = json;
+                                    s.tab().detail_focus.focus(w, cx);
+                                    cx.notify();
+                                }))
+                        })),
+                )
+                .child(div().flex_1().min_h_0().child(if self.detail_json {
+                    view.render(p)
+                } else {
+                    self.fields_panel(*index, p, cx)
+                })),
         )
     }
 
@@ -465,11 +541,21 @@ impl Grid {
         mono: &'static str,
     ) -> impl IntoElement + use<> {
         let count = hits(&self.payload).len();
-        let relation = if self.payload["totalRelation"] == "gte" {
-            "≥ "
+        let label = self.count_label();
+        let extras = self.extras();
+        let summary = if self.page.size == 0 {
+            label.clone()
+        } else if width < 650. || !self.page.ordinary {
+            format!("{label}   本页 {count} 条")
         } else {
-            ""
+            format!(
+                "{label}   本页 {count} 条   第 {} 页",
+                self.page.offset / self.page.size + 1
+            )
         };
+        let size = self.page.size;
+        let choose_size = crate::Trigger::default();
+        let compact = width < 580.;
         let view_tab = |label: &'static str, json| {
             let selected = self.json == json;
             let node = div().id(label);
@@ -481,7 +567,7 @@ impl Grid {
                 .h_full()
                 .flex()
                 .items_center()
-                .px(px(10.))
+                .px(px(if compact { 6. } else { 10. }))
                 .border_b_2()
                 .border_color(if selected { p.accent } else { p.surface })
                 .text_color(if selected { p.accent } else { p.muted })
@@ -509,57 +595,92 @@ impl Grid {
             .child(view_tab("JSON", true))
             .child(
                 div()
-                    .ml(px(12.))
+                    .ml(px(if compact { 5. } else { 12. }))
                     .flex_1()
                     .min_w_0()
                     .text_color(p.muted)
+                    .text_size(px(if compact { 12. } else { 13. }))
                     .truncate()
-                    .child(if width < 540. || self.page.size == 0 {
-                        format!("命中 {relation}{}    返回 {count}", self.payload["total"])
-                    } else {
-                        format!(
-                            "命中 {relation}{}    返回 {count}    第 {} 页",
-                            self.payload["total"],
-                            (self.page.offset / self.page.size).saturating_add(1)
-                        )
-                    }),
+                    .id("response-count")
+                    .tooltip(crate::view::full_name(summary.clone()))
+                    .child(summary),
             )
             .when(!self.json, |bar| {
-                bar.child(
-                    div()
-                        .text_color(p.muted)
-                        .child(format!("{} 条 / 页", self.page.size)),
-                )
+                bar.when(self.page.ordinary && !self.incomplete(), |bar| {
+                    bar.child(
+                        p.button("page-size")
+                            .relative()
+                            .aria_label("每页条数")
+                            .child(choose_size.track())
+                            .text_color(p.muted)
+                            .px(px(5.))
+                            .child(if compact {
+                                format!("{size}/页 ▾")
+                            } else {
+                                format!("{size} 条 / 页 ▾")
+                            })
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if s.composing(w, cx)
+                                    || !s.can_run()
+                                    || s.tab().state != crate::Status::Success
+                                {
+                                    return;
+                                }
+                                let choices = [20u64, 50, 100]
+                                    .into_iter()
+                                    .map(|n| {
+                                        crate::Choice::new(
+                                            format!("每页 {n} 条"),
+                                            move |s, w, cx| {
+                                                if n != size {
+                                                    s.paging(0, Some(n), w, cx)
+                                                }
+                                            },
+                                        )
+                                        .checked(n == size)
+                                    })
+                                    .collect();
+                                s.choices(choose_size.bounds(), 146., choices, cx);
+                            })),
+                    )
+                })
                 .children(
                     [("上一页", -1i8), ("下一页", 1i8), ("对比", 0i8)]
                         .into_iter()
                         .enumerate()
+                        .filter(|(_, (_, by))| *by == 0 || self.page.ordinary && !self.incomplete())
                         .map(|(i, (label, by))| {
                             let enabled = match by {
                                 -1 => self.page.previous,
                                 1 => self.page.next,
-                                _ => true,
+                                _ => !self.incomplete(),
                             };
                             let node = div().id(("paging", i));
                             #[cfg(feature = "probe")]
                             let node = crate::studio::driver::mark(node, &("paging", i).into());
-                            node.px(px(if width < 440. { 5. } else { 7. }))
+                            node.px(px(if compact { 5. } else { 7. }))
+                                .aria_label(label)
                                 .flex_none()
                                 .text_color(if enabled { p.accent } else { p.muted })
                                 .when(!enabled, |b| b.opacity(0.6))
-                                .child(if width < 440. {
+                                .child(if compact {
                                     ["‹", "›", "对比"][i]
                                 } else {
                                     label
                                 })
                                 .when(enabled, |b| {
-                                    b.cursor_pointer().on_click(cx.listener(move |s, _, w, cx| {
-                                        if by == 0 {
-                                            s.open_panel(crate::Page::Compare, w, cx)
-                                        } else {
-                                            s.paging(by, None, w, cx)
-                                        }
-                                    }))
+                                    b.tab_index(0)
+                                        .focus_visible(move |d| d.bg(p.soft))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            if by == 0 {
+                                                if s.tab().state == crate::Status::Success {
+                                                    s.open_panel(crate::Page::Compare, w, cx)
+                                                }
+                                            } else {
+                                                s.paging(by, None, w, cx)
+                                            }
+                                        }))
                                 })
                         }),
                 )
@@ -567,19 +688,114 @@ impl Grid {
             .when(self.json, |bar| {
                 bar.children(self.response.as_ref().map(|v| v.copy_button(p)))
             });
+        let show_json = || {
+            p.button("view-complete")
+                .text_color(p.accent)
+                .child("查看完整结果")
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if matches!(
+                        s.tab().state,
+                        crate::Status::Success | crate::Status::Partial
+                    ) && !s.tab().grid.json
+                    {
+                        s.tab_mut().grid.toggle_json();
+                        cx.notify();
+                    }
+                }))
+        };
         let body = if self.json {
             self.response.as_ref().expect("cached JSON").render(p)
         } else if count == 0 {
+            let kind = self.content();
+            let filtered = tab
+                .browse
+                .as_ref()
+                .is_some_and(|b| b.applied.count(self.solr) > 0);
+            let title = match kind {
+                Content::Extras => format!("已返回{extras}"),
+                Content::Count if self.facts.untracked => "本次未请求明细，也未统计总数".into(),
+                Content::Count => "本次只统计数量".into(),
+                Content::Partial => "本次没有返回明细，查询未完整执行。".into(),
+                Content::Outside => "这一页没有记录".into(),
+                Content::Empty if filtered || tab.browse.is_none() => "没有符合条件的记录".into(),
+                Content::Empty => "当前没有可显示的记录".into(),
+                _ => "本次没有返回记录".into(),
+            };
+            let change = kind == Content::Unknown
+                || (kind == Content::Empty && (filtered || tab.browse.is_none()));
+            let refresh = kind == Content::Empty && tab.browse.is_some() && !filtered;
             div()
                 .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(7.))
                 .text_color(p.muted)
-                .child("本次未返回文档，请检查筛选条件和分页范围")
+                .child(
+                    div()
+                        .text_color(p.ink)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .when(kind == Content::Unknown, |d| {
+                    d.child("请核对条件或分页范围。")
+                })
+                .when(kind == Content::Count && !self.facts.untracked, |d| {
+                    d.child(label)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(7.))
+                        .justify_center()
+                        .when(kind == Content::Extras, |d| d.child(show_json()))
+                        .when(kind == Content::Partial || refresh, |d| {
+                            d.child(
+                                p.button("read-page-again")
+                                    .text_color(p.accent)
+                                    .child(if refresh { "刷新" } else { "重试" })
+                                    .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
+                            )
+                        })
+                        .when(kind == Content::Empty && filtered, |d| {
+                            d.child(
+                                p.button("clear-empty-filters")
+                                    .text_color(p.accent)
+                                    .child("清除筛选和排序")
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.clear_filters(false, w, cx)),
+                                    ),
+                            )
+                        })
+                        .when(self.page.overflow, |d| {
+                            d.child(
+                                p.button("back-first")
+                                    .text_color(p.accent)
+                                    .child("回到第一页")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.paging(0, Some(size), w, cx)
+                                    })),
+                            )
+                        })
+                        .when(change, |d| {
+                            d.child(
+                                p.button("adjust-filter")
+                                    .text_color(p.accent)
+                                    .child(if tab.browse.is_some() {
+                                        "修改筛选"
+                                    } else {
+                                        "修改查询"
+                                    })
+                                    .on_click(cx.listener(|s, _, w, cx| s.edit_conditions(w, cx))),
+                            )
+                        }),
+                )
         } else {
             div()
                 .size_full()
+                .relative()
                 .flex()
                 .overflow_hidden()
                 .child(div().flex_1().min_w_0().h_full().child(self.table(
@@ -590,7 +806,7 @@ impl Grid {
                     mono,
                     display.density,
                 )))
-                .children(self.inspector(cx, p))
+                .children(self.inspector(cx, p, width, tab))
         };
         div()
             .size_full()
@@ -600,6 +816,33 @@ impl Grid {
             .text_color(p.ink)
             .text_size(px(13.))
             .bg(p.raised)
+            .when(self.incomplete(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .bg(p.surface)
+                        .text_color(p.danger)
+                        .text_size(px(12.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .child(
+                            "结果可能不完整。仅可查看本次返回的内容，请重试后再翻页、编辑或对比。",
+                        ),
+                )
+            })
+            .when(!self.json && count > 0 && !extras.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .text_color(p.muted)
+                        .child(format!("同时返回了{extras}"))
+                        .child(show_json()),
+                )
+            })
             .child(div().flex_1().min_h_0().child(body))
             .when(!self.json && count > 0 && tab.cells.open, |d| {
                 d.child(tab.cell_view(p, width, cx))

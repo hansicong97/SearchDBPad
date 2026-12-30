@@ -239,6 +239,7 @@ impl Workbench {
                 let hits=data["hits"].as_array().map(|h|&h[..h.len().min(20)]);
                 let mut result=match &s.tab().state{
                     Status::Success=>json!({"event":"success","total":data["total"],"relation":data["totalRelation"],"hits":hits}),
+                    Status::Partial=>json!({"event":"partial","hits":hits}),
                     Status::Cancelled=>json!({"event":"cancelled"}),
                     Status::Error(e)=>json!({"event":"error","message":e}),
                     _=>panic!("incomplete sample"),
@@ -260,7 +261,7 @@ impl Workbench {
                 let (json,expanded)=s.tab().grid.views();
                 let visible_fields=s.fields(cx);
                 let fields=(0..visible_fields.len).map(|i| &s.tab().schema["fields"][visible_fields.index(i)]["name"]).collect::<Vec<_>>();
-                let label=|status: &Status| match status{Status::Running=>"running",Status::Success=>"success",Status::Idle=>"idle",Status::Cancelled=>"cancelled",Status::Error(_)=>"error"};
+                let label=|status: &Status| match status{Status::Running=>"running",Status::Success=>"success",Status::Partial=>"partial",Status::Idle=>"idle",Status::Cancelled=>"cancelled",Status::Error(_)=>"error"};
                 let state=label(&s.tab().state);
                 if s.probe.as_ref().unwrap().manual_input {
                     let data = s.input_snapshot(state, cx);

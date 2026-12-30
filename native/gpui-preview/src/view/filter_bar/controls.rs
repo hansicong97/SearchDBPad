@@ -10,6 +10,124 @@ enum Part {
 }
 
 impl Workbench {
+    fn relation_buttons(&self, i: usize, count: usize, p: Palette, cx: &Context<Self>) -> Div {
+        let current = self.tab().browse.as_ref().unwrap().logic.is_or(i);
+        row()
+            .flex_none()
+            .gap(px(2.))
+            .children([false, true].into_iter().map(|or| {
+                let selected = or == current;
+                let label = if or { "或" } else { "且" };
+                row()
+                    .id(("filter-join", 2 * i + usize::from(or)))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .aria_label(format!(
+                        "第 {i} 条和第 {} 条，{label}{}",
+                        i + 1,
+                        if selected { "，已选" } else { "" }
+                    ))
+                    .text_size(px(12.))
+                    .h(px(28.))
+                    .w(px(28.))
+                    .justify_center()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if selected { p.accent } else { p.border })
+                    .text_color(if selected { p.accent } else { p.muted })
+                    .when(selected, |b| b.bg(p.soft).font_weight(FontWeight::SEMIBOLD))
+                    .focus_visible(move |b| b.border_2().border_color(p.accent))
+                    .hover(move |b| b.bg(p.soft))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if s.composing(w, cx) || s.confirm.is_some() {
+                            return;
+                        }
+                        if let Some(b) = &mut s.tab_mut().browse {
+                            b.logic.set(i, count, or);
+                            b.error.clear();
+                            cx.notify();
+                        }
+                    }))
+            }))
+    }
+
+    fn solr_row(&self, r: &Condition, width: f32, p: Palette, cx: &Context<Self>) -> Div {
+        let b = self.tab().browse.as_ref().unwrap();
+        let fq = r.fq.as_ref().expect("Solr filter");
+        let text = fq.read(cx).value();
+        let lines = filters::fq_lines(&text);
+        let simple = filters::simple_fq(&lines);
+        let fits = b.logic.groups(lines.len()).is_ok();
+        let invalid = b.logic.has_or() && (!simple || !fits);
+        column()
+            .gap(px(5.))
+            .child(
+                row()
+                    .gap(px(7.))
+                    .flex_wrap()
+                    .child("q")
+                    .child(
+                        div()
+                            .w(px(if width < 600. { 118. } else { 180. }))
+                            .child(Input::new(&r.field).aria_label("Solr 查询 q")),
+                    )
+                    .child("fq")
+                    .child(
+                        div()
+                            .min_w(px(206.))
+                            .flex_1()
+                            .child(Textarea::new(fq).aria_label("Solr 筛选 fq，每行一个条件")),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child("q 限定查询范围。fq 每行一个条件，简单的「字段:值」可选且、或。"),
+            )
+            .when(simple && fits, |d| {
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children((1..lines.len()).map(|i| {
+                            row()
+                                .gap(px(5.))
+                                .child(format!("第 {} 条", i + 1))
+                                .child(self.relation_buttons(i, lines.len(), p, cx))
+                        })),
+                )
+            })
+            .when(invalid, |d| {
+                d.child(
+                    row()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_color(p.danger)
+                                .child("行数或格式已改变，请核对条件关系。"),
+                        )
+                        .child(
+                            p.button("restore-all-and")
+                                .text_color(p.accent)
+                                .child("恢复逐行相且")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if s.composing(w, cx) {
+                                        return;
+                                    }
+                                    if let Some(b) = &mut s.tab_mut().browse {
+                                        b.logic = Logic::default();
+                                        b.error.clear();
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+    }
+
     // Operator and date buttons do not focus a condition's text input.
     fn remember_filter_row(&mut self, i: usize) {
         if let Some(b) = &mut self.tab_mut().browse {
@@ -183,20 +301,7 @@ impl Workbench {
     ) -> Div {
         let b = self.tab().browse.as_ref().unwrap();
         if self.active().engine == 2 {
-            return row()
-                .gap(px(7.))
-                .child("q")
-                .child(
-                    div()
-                        .w(px(176.))
-                        .child(Input::new(&row_input.field).aria_label("Solr 查询 q")),
-                )
-                .child("fq")
-                .child(
-                    div()
-                        .w(px(176.))
-                        .child(Input::new(&row_input.low).aria_label("Solr 筛选 fq")),
-                );
+            return self.solr_row(row_input, width, p, cx);
         }
         let clause = row_input.clause(self.tab(), cx);
         let kind = clause.kind;
@@ -346,11 +451,14 @@ impl Workbench {
         row()
             .flex_wrap()
             .gap(px(6.))
-            .child(div().w(px(30.)).text_color(p.muted).child(if i == 0 {
-                "筛选"
+            .child(if i == 0 {
+                div()
+                    .w(px(if b.rows.len() > 1 { 58. } else { 30. }))
+                    .text_color(p.muted)
+                    .child("筛选")
             } else {
-                "并且"
-            }))
+                self.relation_buttons(i, b.rows.len(), p, cx)
+            })
             .child(self.combo(
                 &row_input.field,
                 "筛选字段",
@@ -378,6 +486,7 @@ impl Workbench {
                                 let row = Condition::new(false, w, cx);
                                 let field = row.field.clone();
                                 b.rows.push(row);
+                                b.logic.append();
                                 b.editing = Some(field.entity_id());
                                 field.update(cx, |e, cx| e.focus(w, cx));
                                 b.error.clear();
@@ -386,7 +495,7 @@ impl Workbench {
                         })),
                 )
             })
-            .when(i > 0, |r| {
+            .when(b.rows.len() > 1, |r| {
                 r.child(
                     div()
                         .id(("remove-condition", i))
@@ -402,6 +511,7 @@ impl Workbench {
                                 && i < b.rows.len()
                             {
                                 b.rows.remove(i);
+                                b.logic.remove(i);
                                 b.error.clear();
                                 cx.notify();
                             }
@@ -416,10 +526,14 @@ impl Workbench {
         width: f32,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let b = self.tab().browse.as_ref().filter(|b| b.visible)?;
+        let b = self
+            .tab()
+            .browse
+            .as_ref()
+            .filter(|b| b.visible && !self.tab().blocked())?;
         let trigger = Trigger::default();
         let desc = b.desc;
-        let pending = self.running().is_some();
+        let pending = !self.can_run();
         Some(
             div()
                 .id("filter-rows")
@@ -441,7 +555,12 @@ impl Workbench {
                             row()
                                 .flex_wrap()
                                 .gap(px(6.))
-                                .child(div().w(px(30.)).text_color(p.muted).child("排序"))
+                                .child(
+                                    div()
+                                        .w(px(if b.rows.len() > 1 { 58. } else { 30. }))
+                                        .text_color(p.muted)
+                                        .child("排序"),
+                                )
                                 .child(self.combo(
                                     &b.sort,
                                     "排序字段",
@@ -503,32 +622,51 @@ impl Workbench {
                                     p.button("reset")
                                         .child("重置")
                                         .when(pending, |d| d.opacity(0.5))
-                                        .on_click(cx.listener(|s, _, w, cx| {
-                                            if s.composing(w, cx) || !s.can_run() {
-                                                return;
-                                            }
-                                            let page = s.tab().browse.as_ref().unwrap().page;
-                                            s.tab_mut().browse = Some(Browse::new(
-                                                page,
-                                                s.active().engine == 2,
-                                                w,
-                                                cx,
-                                            ));
-                                            s.apply_filters(w, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| {
+                                                s.clear_filters(false, w, cx)
+                                            }),
+                                        ),
                                 )
                                 .when(!b.error.is_empty(), |d| {
                                     d.child(div().text_color(p.danger).child(b.error.clone()))
-                                })
-                                .when(b.error.is_empty() && b.dirty(self.tab(), cx), |d| {
-                                    d.child(
-                                        div()
-                                            .text_color(p.muted)
-                                            .text_size(px(12.))
-                                            .child("条件已修改，尚未应用"),
-                                    )
                                 }),
-                        ),
+                        )
+                        .when(b.dirty(self.tab(), cx), |d| {
+                            let summary =
+                                b.draft(self.tab(), cx).summary(self.active().engine == 2);
+                            d.child(
+                                row()
+                                    .gap(px(7.))
+                                    .px(px(3.))
+                                    .child(
+                                        div()
+                                            .text_color(if Theme::global(cx).is_dark() {
+                                                rgb(0xffca78)
+                                            } else {
+                                                rgb(0x8c4a07)
+                                            })
+                                            .child("尚未应用"),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .truncate()
+                                            .id("draft-summary")
+                                            .tooltip(full_name(summary.clone()))
+                                            .child(summary),
+                                    )
+                                    .child(
+                                        p.button("undo-filters")
+                                            .text_color(p.accent)
+                                            .child("撤销修改")
+                                            .on_click(
+                                                cx.listener(|s, _, w, cx| s.undo_filters(w, cx)),
+                                            ),
+                                    ),
+                            )
+                        }),
                 ),
         )
     }

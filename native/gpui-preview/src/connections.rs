@@ -125,6 +125,7 @@ impl Workspace {
             engine: 0,
             generation: 0,
             connection: Value::Null,
+            read_revoked: false,
             host: String::new(),
             alias,
             url,
@@ -171,6 +172,17 @@ impl Workspace {
         self.password = password(w, cx);
         self.test_message.clear();
     }
+    /// Keep the address for explicit reconnection. No new tab, saved query,
+    /// schema callback or catalog refresh may keep using this transport.
+    pub(super) fn revoke_session(&mut self, w: &mut Window, cx: &mut App) {
+        self.read_revoked = true;
+        self.session = Arc::default();
+        self.catalog.clear();
+        self.expanded_name = None;
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        self.stop_revoked_transfer();
+    }
+
     pub(super) fn invalidate_connection(&mut self, w: &mut Window, cx: &mut App) {
         self.generation += 1;
         self.readonly();
@@ -180,6 +192,7 @@ impl Workspace {
         self.transfer = None;
         self.session = Arc::default();
         self.connection = Value::Null;
+        self.read_revoked = false;
         self.catalog.clear();
         self.expanded_name = None;
         self.collapsed = false;
@@ -187,7 +200,7 @@ impl Workspace {
         self.host.clear();
         self.search.update(cx, |e, cx| e.set_value("", w, cx));
         for tab in &mut self.tabs {
-            let target = if self.profile.is_some() {
+            let target = if self.profile.is_some() && tab.browse.is_none() {
                 tab.target.clone()
             } else {
                 String::new()
@@ -327,6 +340,8 @@ impl Workbench {
         self.shelf.note.clear();
         self.active_mut().clear_password(w, cx);
         self.shelf.reconnect = None;
+        self.choices = None;
+        self.calendar = None;
         self.confirm = None;
         self.selected = index;
         self.show_connection(w, cx);
@@ -389,6 +404,14 @@ impl Workbench {
         }
     }
     pub(super) fn settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.connection_dialog(FormMode::Settings, w, cx);
+    }
+    pub(super) fn connection_dialog(
+        &mut self,
+        mode: FormMode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.running().is_none()
             && !self.composing(w, cx)
             && self.confirm.is_none()
@@ -397,7 +420,7 @@ impl Workbench {
             self.active_mut().readonly();
             self.home = false;
             self.active_mut().form = true;
-            self.active_mut().form_mode = FormMode::Settings;
+            self.active_mut().form_mode = mode;
             if self.active().handshake.is_none() {
                 self.active().url.update(cx, |e, cx| e.focus(w, cx));
             }
@@ -634,7 +657,9 @@ impl Workbench {
             let ws = self.active();
             if Reconnect::needs_confirmation(
                 discard_cells,
-                ws.tabs.iter().map(|t| t.cells.has_changes()),
+                ws.tabs
+                    .iter()
+                    .map(|t| t.cells.has_changes() || t.pending_filters(cx)),
             ) {
                 self.shelf.reconnect = Some(Reconnect {
                     space: ws.id,

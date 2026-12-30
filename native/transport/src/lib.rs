@@ -26,7 +26,30 @@ pub type Reply = Result<Value, Value>;
 pub struct SearchResponse {
     pub envelope: Value,
     pub original: String,
+    pub facts: QueryFacts,
 }
+
+/// Information lost when projecting a successful engine response onto V1.
+/// A lower bound alone does not imply incomplete results.
+#[cfg(feature = "desktop")]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryFacts {
+    pub partial_results: bool,
+    pub terminated_early: bool,
+    pub untracked: bool,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Default)]
+struct QueryCapture {
+    original: String,
+    facts: QueryFacts,
+    // A typed browsing preference, never a pass-through JSON parameter.
+    min_exact_count: Option<u32>,
+}
+#[cfg(not(feature = "desktop"))]
+type QueryCapture = ();
+
 #[doc(hidden)]
 pub use codec::parse as parse_input;
 
@@ -185,12 +208,30 @@ impl Session {
     /// result view. Drop both values on cancellation or stale generation.
     #[cfg(feature = "desktop")]
     pub async fn query_with_response(&self, message: &str) -> Result<SearchResponse, Value> {
-        let mut original = String::new();
-        let envelope = self.run_query(message, Some(&mut original)).await?;
-        Ok(SearchResponse { envelope, original })
+        self.browse_with_response(message, None).await
     }
 
-    async fn run_query(&self, message: &str, capture: Option<&mut String>) -> Reply {
+    /// Ordinary desktop browse only. The established connection checks the
+    /// engine and negotiated version again before adding a count preference.
+    #[cfg(feature = "desktop")]
+    pub async fn browse_with_response(
+        &self,
+        message: &str,
+        min_exact_count: Option<u32>,
+    ) -> Result<SearchResponse, Value> {
+        let mut capture = QueryCapture {
+            min_exact_count,
+            ..Default::default()
+        };
+        let envelope = self.run_query(message, Some(&mut capture)).await?;
+        Ok(SearchResponse {
+            envelope,
+            original: capture.original,
+            facts: capture.facts,
+        })
+    }
+
+    async fn run_query(&self, message: &str, capture: Option<&mut QueryCapture>) -> Reply {
         let ClientRequest::Query(request) = decode(message)? else {
             return Err(error(Code::InvalidRequest, Op::Query));
         };
